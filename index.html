@@ -117,7 +117,7 @@
 const SB_URL = 'https://xyiqlrqymmiiarckywqs.supabase.co';
 const SB_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Inh5aXFscnF5bW1paWFyY2t5d3FzIiwicm9sZSI6ImFub24iLCJpYXQiOjE3Nzg2MDM1OTMsImV4cCI6MjA5NDE3OTU5M30.Vxb1iDn_ecw9w7OA04royIuzXFSjOWD5M3KnHiNRPCo';
 
-const PORTAL_VER = 'v33';
+const PORTAL_VER = 'v34';
 const $ = id => document.getElementById(id);
 function toast(m){ const t=$('toast'); t.textContent=m; t.classList.add('show'); setTimeout(()=>t.classList.remove('show'),2600); }
 
@@ -869,6 +869,17 @@ async function submitMechanic(){
 }
 
 // ── My Clients: referrer adds the clients they introduce (for admin approval) ─
+// Pull a Google Maps link out of whatever was pasted (the Maps app often shares
+// "Shop name + link" together). Returns '' when there is no Google Maps link in it.
+function _mapUrl(t){
+  const m=String(t||'').match(/https:\/\/[^\s"'<>]+/i); if(!m) return '';
+  return /^https:\/\/(maps\.app\.goo\.gl\/|goo\.gl\/maps\/|share\.google\/|g\.page\/|maps\.google\.(com|co\.[a-z]{2}|[a-z]{2})\/|(www\.)?google\.(com|co\.[a-z]{2}|[a-z]{2})\/maps)/i.test(m[0]) ? m[0] : '';
+}
+function _openMapsSearch(nameId,cityId){
+  const q=[($(nameId)||{}).value,($(cityId)||{}).value].map(x=>(x||'').trim()).filter(Boolean).join(', ');
+  if(!q){ toast('Type the name first'); return; }
+  window.open('https://www.google.com/maps/search/?api=1&query='+encodeURIComponent(q),'_blank','noopener');
+}
 async function showMyClients(){
   _activateTab('Clients');
   const box=$('app').querySelector('.content');
@@ -882,6 +893,10 @@ async function showMyClients(){
       <input id="rc-phone" style="width:100%;margin:4px 0 10px" placeholder="Mobile number" inputmode="tel"/>
       <label style="font-size:12px;color:var(--text3)">City (optional)</label>
       <input id="rc-city" style="width:100%;margin:4px 0 10px" placeholder="City"/>
+      <div style="display:flex;justify-content:space-between;align-items:center"><label style="font-size:12px;color:var(--text3)">Google Maps link (optional)</label>
+        <span style="font-size:12px;color:var(--green);cursor:pointer" onclick="_openMapsSearch('rc-name','rc-city')">Find on Google Maps ›</span></div>
+      <input id="rc-map" style="width:100%;margin:4px 0 4px" placeholder="Paste the link here"/>
+      <div style="font-size:11px;color:var(--text3);margin-bottom:10px">In Google Maps open the shop, tap Share, then Copy link. Your delivery man will get exact directions.</div>
       <button class="btn" id="rc-btn" style="width:100%;margin-top:6px" onclick="submitRefClient()">Submit for approval</button>
     </div>
     <div id="rc-list"><div class="empty"><span class="spin" style="border-top-color:var(--green)"></span></div></div>`;
@@ -895,12 +910,18 @@ async function loadMyRefRequests(){
   try{ rows = await sbRpc('portal_my_referral_requests',{p_username:CLIENT.u,p_password:CLIENT.p}) || []; }catch(_){}
   const fmt=d=>{ if(!d)return''; const t=new Date(d); return isNaN(t)?d:t.toLocaleDateString('en-IN',{day:'numeric',month:'short'}); };
   let html='';
+  const pins={};
+  try{ (await sbRpc('portal_my_client_pins',{p_username:CLIENT.u,p_password:CLIENT.p})||[]).forEach(x=>{ pins[x.client_id]=x.map_link||''; }); }catch(_){}
   // 1) Clients already attached to you
   if(MYCLIENTS.length){
     html += '<div class="group-h">Clients attached to you ('+MYCLIENTS.length+')</div>'
-      + MYCLIENTS.map(c=>`
+      + MYCLIENTS.map(c=>{ const pin=_mapUrl(pins[c.client_id]); return `
         <div class="booking confirmed"><span class="pill pill-green">ATTACHED ✓</span>
-          <div class="b-prod">${c.client_name||'-'}</div></div>`).join('');
+          <div class="b-prod">${c.client_name||'-'}</div>
+          <div class="b-meta">${pin?`<a href="${pin}" target="_blank" rel="noopener" style="color:var(--green)">📍 Map link set</a> • `:'No map link • '}<span style="color:var(--green);cursor:pointer" onclick="rcEditPin('${c.client_id}')">${pin?'Change':'Add map link'}</span></div>
+          <div id="pin-${c.client_id}" style="display:none;margin-top:8px">
+            <input id="pin-in-${c.client_id}" style="width:100%;margin-bottom:6px" placeholder="Paste Google Maps link" value="${pin}"/>
+            <button class="btn" style="width:100%;padding:9px" onclick="rcSavePin('${c.client_id}')">Save map link</button></div></div>`; }).join('');
   }
   // 2) Still awaiting your approval
   const pend = rows.filter(r=>r.status==='pending' || r.status==='rejected');
@@ -913,15 +934,24 @@ async function loadMyRefRequests(){
   }
   el.innerHTML = html || '<div class="empty">No clients yet. Add one above.</div>';
 }
+function rcEditPin(id){ const b=$('pin-'+id); if(b) b.style.display = b.style.display==='none' ? 'block' : 'none'; }
+async function rcSavePin(id){
+  const raw=(($('pin-in-'+id)||{}).value||'').trim(), link=_mapUrl(raw);
+  if(raw && !link){ toast('That is not a Google Maps link'); return; }
+  try{ await sbRpc('cust_set_maplink',{p_username:CLIENT.u,p_password:CLIENT.p,p_customer_id:id,p_map_link:link});
+    toast(link?'Map link saved':'Map link removed'); loadMyRefRequests(); }catch(e){ toast(e.message); }
+}
 async function submitRefClient(){
   const name=($('rc-name').value||'').trim();
   if(!name){ toast('Enter the client name'); return; }
   const phone=($('rc-phone').value||'').trim(), city=($('rc-city').value||'').trim();
+  const rawMap=($('rc-map').value||'').trim(), map=_mapUrl(rawMap);
+  if(rawMap && !map){ toast('That is not a Google Maps link'); return; }
   const btn=$('rc-btn'); if(btn){ btn.disabled=true; btn.innerHTML='<span class="spin"></span>'; }
   try{
-    await sbRpc('portal_add_referral_client',{p_username:CLIENT.u,p_password:CLIENT.p,p_name:name,p_phone:phone,p_city:city});
+    await sbRpc('portal_add_referral_client',{p_username:CLIENT.u,p_password:CLIENT.p,p_name:name,p_phone:phone,p_city:city,p_map_link:map});
     toast('Submitted for approval');
-    $('rc-name').value=''; $('rc-phone').value=''; $('rc-city').value='';
+    $('rc-name').value=''; $('rc-phone').value=''; $('rc-city').value=''; $('rc-map').value='';
     loadMyRefRequests();
   }catch(e){ toast(e.message); }
   if(btn){ btn.disabled=false; btn.textContent='Submit for approval'; }
@@ -1359,9 +1389,10 @@ let DRIVER = null;      // { code, name, owner }
 let _DRV_ALL = [];
 
 function _dirUrl(d){
-  var link=(d.map_link||'').trim();
-  if(link && /^https?:\/\//i.test(link)) return link;
-  var q=[d.address, d.city].filter(Boolean).join(', ') || d.name || '';
+  var link=_mapUrl(d.map_link);
+  if(link) return link;
+  // no pin: use the address; with no address search the shop name, not just the city
+  var q=[d.address || d.name, d.city].filter(Boolean).join(', ');
   return 'https://www.google.com/maps/dir/?api=1&destination='+encodeURIComponent(q);
 }
 function _telUrl(p){ return 'tel:'+String(p||'').replace(/[^0-9+]/g,''); }
@@ -1511,11 +1542,13 @@ async function dvRemove(id){
 async function plAddPlace(){
   const name=($('pl-name')&&$('pl-name').value||'').trim();
   if(!name){ toast('Enter a place name'); return; }
+  const rawMap=(($('pl-map')||{}).value||'').trim(), map=_mapUrl(rawMap);
+  if(rawMap && !map){ toast('That is not a Google Maps link'); return; }
   const btn=$('pl-add'); if(btn){ btn.disabled=true; btn.innerHTML='<span class="spin"></span>'; }
   try{
     await sbRpc('place_add',{p_username:CLIENT.u,p_password:CLIENT.p,
       p_name:name, p_phone:($('pl-phone')||{}).value||'', p_address:($('pl-address')||{}).value||'',
-      p_city:($('pl-city')||{}).value||'', p_map_link:($('pl-map')||{}).value||''});
+      p_city:($('pl-city')||{}).value||'', p_map_link:map});
     ['pl-name','pl-phone','pl-address','pl-city','pl-map'].forEach(i=>{ if($(i)) $(i).value=''; });
     plLoadPlaces();
   }catch(e){ toast(e.message); }
