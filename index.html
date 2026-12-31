@@ -117,7 +117,7 @@
 const SB_URL = 'https://xyiqlrqymmiiarckywqs.supabase.co';
 const SB_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Inh5aXFscnF5bW1paWFyY2t5d3FzIiwicm9sZSI6ImFub24iLCJpYXQiOjE3Nzg2MDM1OTMsImV4cCI6MjA5NDE3OTU5M30.Vxb1iDn_ecw9w7OA04royIuzXFSjOWD5M3KnHiNRPCo';
 
-const PORTAL_VER = 'v34';
+const PORTAL_VER = 'v35';
 const $ = id => document.getElementById(id);
 function toast(m){ const t=$('toast'); t.textContent=m; t.classList.add('show'); setTimeout(()=>t.classList.remove('show'),2600); }
 
@@ -893,6 +893,8 @@ async function showMyClients(){
       <input id="rc-phone" style="width:100%;margin:4px 0 10px" placeholder="Mobile number" inputmode="tel"/>
       <label style="font-size:12px;color:var(--text3)">City (optional)</label>
       <input id="rc-city" style="width:100%;margin:4px 0 10px" placeholder="City"/>
+      <label style="font-size:12px;color:var(--text3)">What type of client?</label>
+      <select id="rc-type" style="width:100%;margin:4px 0 10px"><option value="">Select type</option><option>Xerox</option><option>Printer</option><option>Canvasser</option><option>Other</option></select>
       <div style="display:flex;justify-content:space-between;align-items:center"><label style="font-size:12px;color:var(--text3)">Google Maps link (optional)</label>
         <span style="font-size:12px;color:var(--green);cursor:pointer" onclick="_openMapsSearch('rc-name','rc-city')">Find on Google Maps ›</span></div>
       <input id="rc-map" style="width:100%;margin:4px 0 4px" placeholder="Paste the link here"/>
@@ -949,9 +951,9 @@ async function submitRefClient(){
   if(rawMap && !map){ toast('That is not a Google Maps link'); return; }
   const btn=$('rc-btn'); if(btn){ btn.disabled=true; btn.innerHTML='<span class="spin"></span>'; }
   try{
-    await sbRpc('portal_add_referral_client',{p_username:CLIENT.u,p_password:CLIENT.p,p_name:name,p_phone:phone,p_city:city,p_map_link:map});
+    await sbRpc('portal_add_referral_client',{p_username:CLIENT.u,p_password:CLIENT.p,p_name:name,p_phone:phone,p_city:city,p_map_link:map,p_category:$('rc-type').value});
     toast('Submitted for approval');
-    $('rc-name').value=''; $('rc-phone').value=''; $('rc-city').value=''; $('rc-map').value='';
+    $('rc-name').value=''; $('rc-phone').value=''; $('rc-city').value=''; $('rc-map').value=''; $('rc-type').value='';
     loadMyRefRequests();
   }catch(e){ toast(e.message); }
   if(btn){ btn.disabled=false; btn.textContent='Submit for approval'; }
@@ -1384,10 +1386,11 @@ async function downloadStockSheet(){
   if(btn){ btn.disabled=false; btn.innerHTML='⬇ PDF'; }
 }
 
-/* ===================== DRIVER PORTAL (restricted delivery login) v33 ===================== */
-let DRIVER = null;      // { code, name, owner }
-let _DRV_ALL = [];
+/* ===================== DRIVER PORTAL — one trip at a time, time-limited ===================== */
+let DRIVER = null;      // { code, name, owner } + deadline while a trip is open
+let _DRV_TIMER = null;
 
+function _esc(t){ return String(t==null?'':t).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
 function _dirUrl(d){
   var link=_mapUrl(d.map_link);
   if(link) return link;
@@ -1396,6 +1399,8 @@ function _dirUrl(d){
   return 'https://www.google.com/maps/dir/?api=1&destination='+encodeURIComponent(q);
 }
 function _telUrl(p){ return 'tel:'+String(p||'').replace(/[^0-9+]/g,''); }
+function _clock(d){ const t=d.toLocaleTimeString('en-IN',{hour:'numeric',minute:'2-digit',hour12:true}).toUpperCase();
+  return d.toDateString()===new Date().toDateString() ? t : t+' '+d.toLocaleDateString('en-IN',{day:'numeric',month:'short'}); }
 
 function renderDriverLogin(msg){
   $('app').innerHTML = `
@@ -1403,186 +1408,232 @@ function renderDriverLogin(msg){
     <div class="login">
       <div class="avatar" style="width:56px;height:56px;border-radius:16px;font-size:24px;margin-bottom:6px">🚚</div>
       <h1>Delivery <span>Login</span></h1>
-      <p>Enter the code your company gave you to see your delivery list and get directions.</p>
-      <div><label>Delivery code</label><input id="drv-code" placeholder="e.g. 7K3P9Q" autocomplete="off" style="text-transform:uppercase" onkeydown="if(event.key==='Enter')drvDoLogin()"/></div>
-      ${msg?`<div style="color:var(--red);font-size:12px;margin:6px 0">${msg}</div>`:''}
-      <button class="btn" id="drv-btn" style="margin-top:4px" onclick="drvDoLogin()">Open my list →</button>
-      <div style="margin-top:14px;font-size:12px;color:var(--text3);cursor:pointer" onclick="DRIVER=null;try{localStorage.removeItem('kn_driver_session')}catch(_){};history.replaceState({},'',location.pathname);restoreSession()">← Client sign in</div>
+      <p>Enter the code you were given for this trip.</p>
+      <div><label>Delivery code</label><input id="drv-code" autocomplete="off" style="text-transform:uppercase" onkeydown="if(event.key==='Enter')drvDoLogin()"/></div>
+      ${msg?`<div id="drv-msg" style="color:var(--red);font-size:13px;margin:6px 0">${_esc(msg)}</div>`:''}
+      <button class="btn" id="drv-btn" style="margin-top:4px" onclick="drvDoLogin()">Open my trip →</button>
+      <div style="margin-top:14px;font-size:12px;color:var(--text3);cursor:pointer" onclick="_drvForget();restoreSession()">← Client sign in</div>
     </div>`;
 }
 function drvDoLogin(){ driverLoginByCode(($('drv-code')&&$('drv-code').value)||''); }
 
+// Wipe everything about the trip from this phone.
+function _drvForget(){
+  DRIVER=null; clearTimeout(_DRV_TIMER);
+  try{ localStorage.removeItem('kn_driver_session'); }catch(_){}
+  try{ history.replaceState({},'',location.pathname); }catch(_){}
+}
+function driverLogout(){ _drvForget(); renderDriverLogin(); }
+function _drvExpire(){ _drvForget(); renderDriverLogin('This trip is closed. Ask for a new link.'); }
+
 async function driverLoginByCode(code){
-  code=(code||'').trim();
+  code=(code||'').trim().toUpperCase();
   if(!code){ renderDriverLogin('Enter your code'); return; }
   const btn=$('drv-btn'); if(btn){ btn.disabled=true; btn.innerHTML='<span class="spin"></span>'; }
-  try{
-    const res = await sbRpc('driver_login',{p_code:code});
-    if(!res || !res.length){ renderDriverLogin('Invalid or inactive code'); return; }
-    DRIVER = { code:code.toUpperCase(), name:res[0].driver_name||'Driver', owner:res[0].owner_name||'' };
-    try{ localStorage.setItem('kn_driver_session', JSON.stringify(DRIVER)); }catch(_){}
-    renderDriver();
-  }catch(e){ renderDriverLogin(e.message||'Could not sign in'); }
+  let res;
+  try{ res = await sbRpc('driver_login',{p_code:code}); }
+  catch(e){ _drvOffline(code); return; }
+  if(!res || !res.length || !(res[0].seconds_left>0)){ _drvExpire(); return; }
+  DRIVER = { code, name:res[0].driver_name||'', owner:res[0].owner_name||'', deadline:Date.now()+res[0].seconds_left*1000 };
+  try{ localStorage.setItem('kn_driver_session', JSON.stringify({code})); }catch(_){}   // only the code is kept, never the places
+  let rows;
+  try{ rows = await sbRpc('driver_destinations',{p_code:code}) || []; }
+  catch(e){ _drvOffline(code); return; }
+  renderDriver(rows);
 }
-function driverLogout(){
-  DRIVER=null; _DRV_ALL=[];
-  try{ localStorage.removeItem('kn_driver_session'); }catch(_){}
-  history.replaceState({},'',location.pathname);
-  renderDriverLogin();
+function _drvOffline(code){
+  $('app').innerHTML = `<div class="topbar"><div class="brand">🚚 Delivery</div></div>
+    <div class="content"><div class="empty">Could not connect. Check your internet.</div>
+      <button class="btn" style="width:100%" onclick="driverLoginByCode('${_esc(code)}')">Try again</button></div>`;
 }
 
-async function renderDriver(){
+function renderDriver(rows){
+  clearTimeout(_DRV_TIMER);
+  _DRV_TIMER=setTimeout(_drvExpire, Math.max(0, DRIVER.deadline-Date.now()));
   $('app').innerHTML = `
     <div class="topbar"><div class="brand">🚚 Delivery</div>
-      <span style="font-size:12px;color:var(--text3);cursor:pointer" onclick="driverLogout()">Sign out</span></div>
+      <span style="font-size:12px;color:var(--text3);cursor:pointer" onclick="driverLogout()">Finish</span></div>
     <div class="content">
       <div style="background:var(--surface2);border:1px solid var(--border);border-radius:12px;padding:12px 14px;margin-bottom:12px">
-        <div style="font-weight:700">${DRIVER.owner||''}</div>
-        <div style="font-size:12px;color:var(--text3)">Driver: ${DRIVER.name||''}</div>
+        <div style="font-weight:700">${_esc(DRIVER.owner)}</div>
+        <div style="font-size:12px;color:var(--text3)">${DRIVER.name?_esc(DRIVER.name)+' • ':''}Open till <b style="color:var(--amber)">${_clock(new Date(DRIVER.deadline))}</b></div>
       </div>
-      <input id="drv-search" placeholder="🔍 Search name, area…" oninput="drvRender(this.value)" style="width:100%;margin-bottom:10px"/>
-      <div id="drv-list"><div class="empty"><span class="spin" style="border-top-color:var(--green)"></span></div></div>
+      <div id="drv-list">${rows.length ? rows.map((d,i)=>`
+        <div class="prod" style="display:block">
+          <div style="font-weight:700">${rows.length>1?(i+1)+'. ':''}${_esc(d.name||'-')}</div>
+          <div style="font-size:12px;color:var(--text3);margin:2px 0 8px">${_esc([d.address,d.city].filter(Boolean).join(', '))}</div>
+          <div style="display:flex;gap:8px">
+            ${d.phone?`<a class="btn btn-ghost" style="flex:1;text-align:center;text-decoration:none;padding:9px" href="${_telUrl(d.phone)}">📞 Call</a>`:''}
+            <a class="btn" style="flex:1;text-align:center;text-decoration:none;padding:9px" href="${_esc(_dirUrl(d))}" target="_blank" rel="noopener">➡️ Get Directions</a>
+          </div>
+        </div>`).join('') : '<div class="empty">No places in this trip.</div>'}</div>
     </div>`;
-  try{ _DRV_ALL = await sbRpc('driver_destinations',{p_code:DRIVER.code}) || []; }
-  catch(e){ _DRV_ALL=[]; }
-  drvRender('');
 }
-
-function drvRender(q){
-  const el=$('drv-list'); if(!el) return;
-  q=(q||'').toLowerCase().trim();
-  let rows=_DRV_ALL.slice();
-  if(q) rows=rows.filter(d=> (((d.name||'')+' '+(d.city||'')+' '+(d.address||'')).toLowerCase().indexOf(q)>-1));
-  if(!rows.length){ el.innerHTML='<div class="empty">'+(_DRV_ALL.length?'No match.':'No delivery places yet.')+'</div>'; return; }
-  // group by city
-  const groups={}; rows.forEach(d=>{ const c=(d.city||'Other').trim()||'Other'; (groups[c]=groups[c]||[]).push(d); });
-  let html='';
-  Object.keys(groups).sort().forEach(city=>{
-    html+=`<div class="group-h">${city}</div>`;
-    groups[city].sort((a,b)=>(a.name||'').localeCompare(b.name||'')).forEach(d=>{
-      const sub=[d.address].filter(Boolean).join(' ');
-      html+=`<div class="prod" style="display:block">
-        <div style="font-weight:700">${d.name||'-'}</div>
-        ${sub?`<div style="font-size:12px;color:var(--text3);margin:2px 0 8px">${sub}</div>`:'<div style="height:6px"></div>'}
-        <div style="display:flex;gap:8px">
-          ${d.phone?`<a class="btn btn-ghost" style="flex:1;text-align:center;text-decoration:none;padding:9px" href="${_telUrl(d.phone)}">📞 Call</a>`:''}
-          <a class="btn" style="flex:1;text-align:center;text-decoration:none;padding:9px" href="${_dirUrl(d)}" target="_blank" rel="noopener">➡️ Get Directions</a>
-        </div>
-      </div>`;
-    });
-  });
-  el.innerHTML=html;
+// Phones pause timers in the background, so check again whenever he comes back.
+function _drvRecheck(){
+  if(!DRIVER || document.visibilityState!=='visible') return;
+  if(Date.now()>=DRIVER.deadline){ _drvExpire(); return; }
+  driverLoginByCode(DRIVER.code);
 }
+document.addEventListener('visibilitychange',_drvRecheck);
+window.addEventListener('pageshow',e=>{ if(e.persisted) _drvRecheck(); });
 
-/* ===================== CLIENT: Delivery Staff manager ===================== */
+/* ===================== CLIENT: send a delivery man ===================== */
+let _DV_ALL=[], _DV_SEL=[], _DV_MIN='60';
 async function showDelivery(){
   $('app').innerHTML = _topbarHtml() + _tabsHtml() + '<div class="content"></div>';
   _activateTab('Delivery');
-  const box=$('app').querySelector('.content');
-  box.innerHTML = `
-    <div style="background:var(--surface2);border:1px solid var(--border);border-radius:12px;padding:14px;margin-bottom:14px">
-      <div style="font-weight:700;margin-bottom:4px">🚚 Delivery staff</div>
-      <div style="font-size:12px;color:var(--text3);margin-bottom:12px">Add your delivery man, share his code/link. He can only see your delivery list, phone numbers and directions — nothing else.</div>
-      <label style="font-size:12px;color:var(--text3)">Name</label>
-      <input id="dv-name" style="width:100%;margin:4px 0 10px" placeholder="e.g. Ramesh"/>
-      <button class="btn" id="dv-add" style="width:100%" onclick="dvAddDriver()">Add driver &amp; get code</button>
-      <div id="dv-drivers" style="margin-top:12px"></div>
+  _DV_SEL=[]; _DV_MIN='60';
+  const card='background:var(--surface2);border:1px solid var(--border);border-radius:12px;padding:14px;margin-bottom:14px';
+  const lb='font-size:12px;color:var(--text3)';
+  $('app').querySelector('.content').innerHTML = `
+    <div style="${card}">
+      <div style="font-weight:700;margin-bottom:4px">🚚 Send your delivery man</div>
+      <div style="${lb};margin-bottom:12px">He sees only the places you tick here, and only till the time you set.</div>
+      <label style="${lb}">His name</label>
+      <input id="dv-name" style="margin:4px 0 12px" placeholder="e.g. Ramesh"/>
+      <label style="${lb}">Where is he going?</label>
+      <input id="dv-find" style="margin:4px 0 8px" placeholder="Search a place" oninput="dvPickRender()"/>
+      <div id="dv-pick" style="max-height:240px;overflow:auto;border:1px solid var(--border);border-radius:10px"></div>
+      <div id="dv-count" style="${lb};margin:6px 0 12px"></div>
+      <label style="${lb}">Keep it open for</label>
+      <div id="dv-time" style="display:flex;gap:6px;flex-wrap:wrap;margin:6px 0 8px">
+        ${[['60','1 hour'],['120','2 hours'],['240','4 hours'],['till','Till a time']].map(x=>`<div class="tab" data-m="${x[0]}" onclick="dvSetTime('${x[0]}')">${x[1]}</div>`).join('')}
+      </div>
+      <input id="dv-till" type="time" style="display:none;margin-bottom:8px"/>
+      <button class="btn" id="dv-add" style="width:100%;margin-top:6px" onclick="dvSend()">Create link</button>
     </div>
-    <div style="background:var(--surface2);border:1px solid var(--border);border-radius:12px;padding:14px;margin-bottom:14px">
-      <div style="font-weight:700;margin-bottom:4px">📍 Delivery places</div>
-      <div style="font-size:12px;color:var(--text3);margin-bottom:12px">Add a place that isn't one of your linked clients. Paste a Google-Maps pin link for exact directions (optional).</div>
-      <input id="pl-name" style="width:100%;margin:4px 0 8px" placeholder="Place / shop name"/>
-      <input id="pl-phone" style="width:100%;margin:4px 0 8px" placeholder="Phone" inputmode="tel"/>
-      <input id="pl-address" style="width:100%;margin:4px 0 8px" placeholder="Address"/>
-      <input id="pl-city" style="width:100%;margin:4px 0 8px" placeholder="City / area"/>
-      <input id="pl-map" style="width:100%;margin:4px 0 8px" placeholder="Google Maps pin link (optional)"/>
+    <div id="dv-drivers"></div>
+    <div style="${card}">
+      <div style="font-weight:700;margin-bottom:4px">📍 Add a new place</div>
+      <div style="${lb};margin-bottom:12px">For a place that isn't in your client list.</div>
+      <input id="pl-name" style="margin:4px 0 8px" placeholder="Place / shop name"/>
+      <input id="pl-phone" style="margin:4px 0 8px" placeholder="Phone" inputmode="tel"/>
+      <input id="pl-address" style="margin:4px 0 8px" placeholder="Address"/>
+      <input id="pl-city" style="margin:4px 0 8px" placeholder="City / area"/>
+      <input id="pl-map" style="margin:4px 0 8px" placeholder="Google Maps link (optional)"/>
       <button class="btn" id="pl-add" style="width:100%" onclick="plAddPlace()">Add place</button>
       <div id="pl-list" style="margin-top:12px"></div>
     </div>`;
+  dvSetTime('60');
   dvLoadDrivers();
-  plLoadPlaces();
+  await dvLoadPick();
 }
 function _shareLink(code){ return location.origin + location.pathname + '?driver=' + code; }
 
-async function dvAddDriver(){
-  const name=($('dv-name')&&$('dv-name').value||'').trim();
-  if(!name){ toast('Enter a name'); return; }
-  const btn=$('dv-add'); if(btn){ btn.disabled=true; btn.innerHTML='<span class="spin"></span>'; }
+async function dvLoadPick(){
+  let places=[], pins={};
+  try{ (await sbRpc('portal_my_client_pins',{p_username:CLIENT.u,p_password:CLIENT.p})||[]).forEach(x=>{ pins[x.client_id]=x.map_link; }); }catch(_){}
+  try{ places=await sbRpc('place_list',{p_username:CLIENT.u,p_password:CLIENT.p})||[]; }catch(_){}
+  _DV_ALL = places.map(p=>({key:'p:'+p.id,name:p.name,sub:p.city,pin:!!_mapUrl(p.map_link),addr:!!p.address}))
+    .concat(MYCLIENTS.map(c=>({key:'c:'+c.client_id,name:c.client_name,sub:'',pin:!!_mapUrl(pins[c.client_id])})))
+    .sort((a,b)=>(a.name||'').localeCompare(b.name||''));
+  _DV_SEL=_DV_SEL.filter(k=>_DV_ALL.some(x=>x.key===k));
+  dvPickRender(); plRender(places);
+}
+function dvPickRender(){
+  const el=$('dv-pick'); if(!el) return;
+  const q=(($('dv-find')||{}).value||'').toLowerCase().trim();
+  const rows=_DV_ALL.filter(x=>_DV_SEL.includes(x.key) || !q || ((x.name||'')+' '+(x.sub||'')).toLowerCase().includes(q));
+  el.innerHTML = rows.length ? rows.map(x=>`
+    <label style="display:flex;align-items:center;gap:10px;padding:10px 12px;border-bottom:1px solid var(--border);cursor:pointer">
+      <input type="checkbox" style="width:18px;height:18px;flex:0 0 auto" ${_DV_SEL.includes(x.key)?'checked':''} onchange="dvTick('${_esc(x.key)}',this.checked)"/>
+      <span style="flex:1;font-size:14px">${_esc(x.name||'-')}${x.sub?` <span style="font-size:12px;color:var(--text3)">${_esc(x.sub)}</span>`:''}</span>
+      ${x.pin?'<span style="font-size:11px;color:var(--green)">📍</span>':'<span style="font-size:11px;color:var(--text3)">no map link</span>'}
+    </label>`).join('') : '<div class="empty">'+(_DV_ALL.length?'No match.':'No places yet. Add one below.')+'</div>';
+  const n=_DV_SEL.length; if($('dv-count')) $('dv-count').textContent = n ? n+' place'+(n>1?'s':'')+' selected' : 'Nothing selected yet';
+}
+function dvTick(key,on){ _DV_SEL=_DV_SEL.filter(k=>k!==key); if(on) _DV_SEL.push(key); dvPickRender(); }
+function dvSetTime(m){
+  _DV_MIN=m;
+  document.querySelectorAll('#dv-time .tab').forEach(t=>t.classList.toggle('on',t.dataset.m===m));
+  if($('dv-till')) $('dv-till').style.display = m==='till' ? 'block' : 'none';
+}
+function _dvMinutes(){
+  if(_DV_MIN!=='till') return parseInt(_DV_MIN);
+  const v=($('dv-till')||{}).value; if(!v) return 0;
+  const t=new Date(), p=v.split(':'); t.setHours(+p[0],+p[1],0,0);
+  if(t<=new Date()) t.setDate(t.getDate()+1);          // time already gone today = tomorrow
+  return Math.max(1, Math.ceil((t-Date.now())/60000));
+}
+async function dvSend(){
+  const name=(($('dv-name')||{}).value||'').trim();
+  if(!name){ toast('Enter his name'); return; }
+  if(!_DV_SEL.length){ toast('Tick at least one place'); return; }
+  const mins=_dvMinutes(); if(!mins){ toast('Choose the time'); return; }
+  const btn=$('dv-add'); btn.disabled=true; btn.innerHTML='<span class="spin"></span>';
   try{
-    const res=await sbRpc('driver_add',{p_username:CLIENT.u,p_password:CLIENT.p,p_name:name});
-    if($('dv-name')) $('dv-name').value='';
+    await sbRpc('driver_add',{p_username:CLIENT.u,p_password:CLIENT.p,p_name:name,p_stops:_DV_SEL,p_minutes:mins});
+    _DV_SEL=[]; if($('dv-find')) $('dv-find').value=''; dvPickRender();
     await dvLoadDrivers();
-    if(res && res[0] && res[0].code) toast('Driver added — code '+res[0].code);
+    toast('Link ready. Send it to him now.');
+    const l=$('dv-drivers'); if(l) l.scrollIntoView({behavior:'smooth',block:'center'});
   }catch(e){ toast(e.message); }
-  if(btn){ btn.disabled=false; btn.textContent='Add driver & get code'; }
+  btn.disabled=false; btn.textContent='Create link';
 }
 async function dvLoadDrivers(){
   const el=$('dv-drivers'); if(!el) return;
-  let rows=[]; try{ rows=await sbRpc('driver_list',{p_username:CLIENT.u,p_password:CLIENT.p})||[]; }catch(_){}
-  if(!rows.length){ el.innerHTML='<div class="empty">No drivers yet.</div>'; return; }
-  el.innerHTML = rows.map(d=>`
-    <div style="border:1px solid var(--border);border-radius:10px;padding:10px;margin-bottom:8px">
-      <div style="display:flex;justify-content:space-between;align-items:center">
-        <div><div style="font-weight:700">${d.name||'-'}</div>
-          <div style="font-size:12px;color:var(--text3)">Code: <b style="letter-spacing:1px">${d.code}</b></div></div>
-        <span style="font-size:12px;color:var(--red);cursor:pointer" onclick="dvRemove('${d.id}')">Remove</span>
+  let rows=[]; try{ rows=await sbRpc('driver_list',{p_username:CLIENT.u,p_password:CLIENT.p})||[]; }catch(e){ el.innerHTML='<div class="empty">Could not load your trips.</div>'; return; }
+  el.innerHTML = rows.length ? '<div class="group-h">Trips</div>'+rows.map(d=>{
+    const live=d.seconds_left>0, till=_clock(new Date(Date.now()+d.seconds_left*1000));
+    const msg='Delivery for '+(d.name||'')+'\n'+_shareLink(d.code)+'\nOpen till '+till;
+    return `
+    <div class="booking ${live?'confirmed':'rejected'}">
+      <span class="pill ${live?'pill-green':'pill-red'}">${live?'OPEN TILL '+till:'CLOSED'}</span>
+      <div class="b-prod">${_esc(d.name||'-')}</div>
+      <div class="b-meta">${_esc(d.places||'')}</div>
+      <div style="display:flex;gap:8px;margin-top:8px;flex-wrap:wrap">
+        ${live?`<a class="btn" style="flex:1;padding:8px;font-size:12px;text-align:center;text-decoration:none" href="https://wa.me/?text=${encodeURIComponent(msg).replace(/'/g,'%27')}" target="_blank" rel="noopener">📲 WhatsApp</a>
+        <button class="btn btn-ghost" style="flex:1;padding:8px;font-size:12px" onclick="dvCopy('${_esc(d.code)}')">Copy link</button>`:''}
+        <button class="btn btn-ghost" style="flex:1;padding:8px;font-size:12px" onclick="dvExtend('${_esc(d.id)}')">${live?'+1 hour':'Open for 1 hour'}</button>
+        <button class="btn btn-ghost" style="flex:1;padding:8px;font-size:12px;color:var(--red)" onclick="dvRemove('${_esc(d.id)}',${live})">${live?'Stop now':'Delete'}</button>
       </div>
-      <div style="display:flex;gap:8px;margin-top:8px">
-        <button class="btn btn-ghost" style="flex:1;padding:8px;font-size:12px" onclick="dvCopy('${d.code}')">📋 Copy link</button>
-        <a class="btn btn-ghost" style="flex:1;padding:8px;font-size:12px;text-align:center;text-decoration:none" href="https://wa.me/?text=${encodeURIComponent('Delivery login: '+_shareLink(d.code)+'  (code '+d.code+')')}" target="_blank" rel="noopener">📲 WhatsApp</a>
-      </div>
-    </div>`).join('');
+    </div>`; }).join('') : '';
 }
 function dvCopy(code){ const t=_shareLink(code); try{ navigator.clipboard.writeText(t); toast('Link copied'); }catch(_){ prompt('Copy this link:', t); } }
-async function dvRemove(id){
-  if(!confirm('Remove this driver? His code will stop working.')) return;
+async function dvExtend(id){
+  try{ await sbRpc('driver_extend',{p_username:CLIENT.u,p_password:CLIENT.p,p_id:id,p_minutes:60}); dvLoadDrivers(); }catch(e){ toast(e.message); }
+}
+async function dvRemove(id,live){
+  if(live && !confirm('Stop this trip now? His link will close.')) return;
   try{ await sbRpc('driver_remove',{p_username:CLIENT.u,p_password:CLIENT.p,p_id:id}); dvLoadDrivers(); }catch(e){ toast(e.message); }
 }
 
 async function plAddPlace(){
-  const name=($('pl-name')&&$('pl-name').value||'').trim();
+  const name=($('pl-name').value||'').trim();
   if(!name){ toast('Enter a place name'); return; }
-  const rawMap=(($('pl-map')||{}).value||'').trim(), map=_mapUrl(rawMap);
+  const rawMap=($('pl-map').value||'').trim(), map=_mapUrl(rawMap);
   if(rawMap && !map){ toast('That is not a Google Maps link'); return; }
-  const btn=$('pl-add'); if(btn){ btn.disabled=true; btn.innerHTML='<span class="spin"></span>'; }
+  const btn=$('pl-add'); btn.disabled=true; btn.innerHTML='<span class="spin"></span>';
   try{
-    await sbRpc('place_add',{p_username:CLIENT.u,p_password:CLIENT.p,
-      p_name:name, p_phone:($('pl-phone')||{}).value||'', p_address:($('pl-address')||{}).value||'',
-      p_city:($('pl-city')||{}).value||'', p_map_link:map});
+    const r=await sbRpc('place_add',{p_username:CLIENT.u,p_password:CLIENT.p,p_name:name,p_phone:$('pl-phone').value||'',
+      p_address:$('pl-address').value||'',p_city:$('pl-city').value||'',p_map_link:map});
     ['pl-name','pl-phone','pl-address','pl-city','pl-map'].forEach(i=>{ if($(i)) $(i).value=''; });
-    plLoadPlaces();
+    if(r && r[0] && r[0].id) _DV_SEL.push('p:'+r[0].id);      // new place is ticked for the next trip
+    await dvLoadPick(); toast('Place added and ticked');
   }catch(e){ toast(e.message); }
-  if(btn){ btn.disabled=false; btn.textContent='Add place'; }
+  btn.disabled=false; btn.textContent='Add place';
 }
-async function plLoadPlaces(){
+function plRender(rows){
   const el=$('pl-list'); if(!el) return;
-  let rows=[]; try{ rows=await sbRpc('place_list',{p_username:CLIENT.u,p_password:CLIENT.p})||[]; }catch(_){}
-  if(!rows.length){ el.innerHTML='<div class="empty">No places added.</div>'; return; }
   el.innerHTML = rows.map(p=>`
-    <div style="border:1px solid var(--border);border-radius:10px;padding:10px;margin-bottom:8px">
-      <div style="display:flex;justify-content:space-between;align-items:center">
-        <div><div style="font-weight:700">${p.name||'-'}</div>
-          <div style="font-size:12px;color:var(--text3)">${[p.city,p.phone].filter(Boolean).join(' • ')||''}</div></div>
-        <span style="font-size:12px;color:var(--red);cursor:pointer" onclick="plRemove('${p.id}')">Remove</span>
-      </div>
-      ${p.map_link?'<div style="font-size:11px;color:var(--green);margin-top:4px">📍 pin link set</div>':''}
+    <div style="display:flex;justify-content:space-between;align-items:center;border-top:1px solid var(--border);padding:10px 2px">
+      <div><div style="font-weight:700">${_esc(p.name||'-')}</div>
+        <div style="font-size:12px;color:var(--text3)">${_esc([p.city,p.phone].filter(Boolean).join(' • '))}</div></div>
+      <span style="font-size:12px;color:var(--red);cursor:pointer" onclick="plRemove('${_esc(p.id)}')">Remove</span>
     </div>`).join('');
 }
 async function plRemove(id){
   if(!confirm('Remove this delivery place?')) return;
-  try{ await sbRpc('place_remove',{p_username:CLIENT.u,p_password:CLIENT.p,p_id:id}); plLoadPlaces(); }catch(e){ toast(e.message); }
+  try{ await sbRpc('place_remove',{p_username:CLIENT.u,p_password:CLIENT.p,p_id:id}); dvLoadPick(); }catch(e){ toast(e.message); }
 }
 
 /* boot: driver link / driver session first, else normal client flow */
 async function boot(){
-  try{
-    const params=new URLSearchParams(location.search);
-    const urlCode=params.get('driver');
-    if(urlCode){ return driverLoginByCode(urlCode); }
-    let dsaved=null; try{ dsaved=JSON.parse(localStorage.getItem('kn_driver_session')||'null'); }catch(_){}
-    if(dsaved && dsaved.code){ DRIVER=dsaved; return renderDriver(); }
-  }catch(_){}
-  return restoreSession();
+  let code='';
+  try{ code=new URLSearchParams(location.search).get('driver')||''; }catch(_){}
+  if(!code){ try{ code=(JSON.parse(localStorage.getItem('kn_driver_session')||'null')||{}).code||''; }catch(_){} }
+  return code ? driverLoginByCode(code) : restoreSession();
 }
 
 boot();
