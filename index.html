@@ -117,7 +117,7 @@
 const SB_URL = 'https://xyiqlrqymmiiarckywqs.supabase.co';
 const SB_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Inh5aXFscnF5bW1paWFyY2t5d3FzIiwicm9sZSI6ImFub24iLCJpYXQiOjE3Nzg2MDM1OTMsImV4cCI6MjA5NDE3OTU5M30.Vxb1iDn_ecw9w7OA04royIuzXFSjOWD5M3KnHiNRPCo';
 
-const PORTAL_VER = 'v39';
+const PORTAL_VER = 'v40';
 const $ = id => document.getElementById(id);
 function toast(m){ const t=$('toast'); t.textContent=m; t.classList.add('show'); setTimeout(()=>t.classList.remove('show'),2600); }
 
@@ -163,14 +163,26 @@ function renderLogin(){
     </div>`;
 }
 
+// Signs in and gets a login slip for this phone. The password itself is never saved.
+// Returns the client, 'locked', or null when the username or password is wrong.
+async function _signIn(u,p){
+  let r;
+  try{ r=await sbRpc('portal_start',{p_username:u,p_password:p}); }
+  catch(e){ if(!/failed \(404\)/.test(e.message)) throw e;       // safety script not run yet: old way
+    r=await sbRpc('portal_login',{p_username:u,p_password:p});
+    return r && r.length ? {id:r[0].customer_id,name:r[0].customer_name,u,p} : null; }
+  if(!r || !r.length) return null;
+  if(r[0].locked) return 'locked';
+  return {id:r[0].customer_id,name:r[0].customer_name,u,p:r[0].token||p};
+}
 async function doLogin(){
   const u=($('lg-user').value||'').trim(), p=($('lg-pass').value||'').trim();
   if(!u||!p){ toast('Enter username and password'); return; }
   const btn=$('lg-btn'); btn.disabled=true; btn.innerHTML='<span class="spin"></span>';
   try{
-    const res = await sbRpc('portal_login',{p_username:u, p_password:p});
-    if(!res || !res.length){ toast('Wrong username or password'); btn.disabled=false; btn.textContent='Sign in'; return; }
-    CLIENT = { id:res[0].customer_id, name:res[0].customer_name, u, p };
+    const me = await _signIn(u,p);
+    if(me==='locked' || !me){ toast(me?'Too many wrong tries. Wait 15 minutes and try again.':'Wrong username or password'); btn.disabled=false; btn.textContent='Sign in'; return; }
+    CLIENT = me;
     try{ localStorage.setItem('kn_portal_session', JSON.stringify(CLIENT)); }catch(_){}
     await loadStock();
     await loadCommission();
@@ -186,6 +198,7 @@ async function loadDistData(){
   if(MYCLIENTS.length){ try{ MYPRODUCTS = await sbRpc('portal_products',{p_username:CLIENT.u,p_password:CLIENT.p}) || []; }catch(_){} }
 }
 function logout(){
+  if(CLIENT && /^knt_/.test(CLIENT.p||'')) sbRpc('portal_end',{p_token:CLIENT.p}).catch(()=>{});
   CLIENT=null; STOCK=[]; COMMISSION=null; WA_NUMBER=''; MYCLIENTS=[]; MYPRODUCTS=[];
   const b=$('wa-fab'); if(b) b.remove();
   try{ localStorage.removeItem('kn_portal_session'); }catch(_){}
@@ -263,6 +276,11 @@ async function restoreSession(){
   let saved=null;
   try{ saved = JSON.parse(localStorage.getItem('kn_portal_session')||'null'); }catch(_){}
   if(saved && saved.u && saved.p){
+    try{                                           // still valid? and change a saved password into a slip
+      const me = /^knt_/.test(saved.p) ? ((await sbRpc('portal_login',{p_username:saved.u,p_password:saved.p}))||[])[0] && saved : await _signIn(saved.u,saved.p);
+      if(!me){ try{ localStorage.removeItem('kn_portal_session'); }catch(_){} render(); toast('Please sign in again'); return; }
+      if(me!=='locked'){ saved=me; try{ localStorage.setItem('kn_portal_session',JSON.stringify(me)); }catch(_){} }
+    }catch(_){}                                    // no internet: go on with what is saved
     CLIENT = saved;
     try{ await loadStock(); }catch(_){}
     try{ await loadCommission(); }catch(_){}
@@ -475,12 +493,10 @@ async function confirmBook(){
   if(!qty||qty<=0){ toast('Enter a quantity'); return; }
   const btn=$('bk-confirm'); btn.disabled=true; btn.innerHTML='<span class="spin"></span>';
   try{
-    await sbInsert('bookings',{
-      customer_id:CLIENT.id, customer_name:CLIENT.name,
-      product_id:bookingTarget.product_id, product_name:bookingTarget.name,
-      qty, qty_type:$('bk-unit').value.toLowerCase(),
-      note:($('bk-note').value||'').trim()||null, status:'requested'
-    });
+    const unit=$('bk-unit').value.toLowerCase(), note=($('bk-note').value||'').trim()||null;
+    try{ await sbRpc('portal_book',{p_username:CLIENT.u,p_password:CLIENT.p,p_product_id:String(bookingTarget.product_id),p_qty:qty,p_qty_type:unit,p_note:note}); }
+    catch(e){ if(!/failed \(404\)/.test(e.message)) throw e;
+      await sbInsert('bookings',{ customer_id:CLIENT.id, customer_name:CLIENT.name, product_id:bookingTarget.product_id, product_name:bookingTarget.name, qty, qty_type:unit, note, status:'requested' }); }
     closeBook();
     toast('Request sent — we will confirm availability');
   }catch(e){ toast(e.message); }
