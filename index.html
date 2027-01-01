@@ -117,7 +117,7 @@
 const SB_URL = 'https://xyiqlrqymmiiarckywqs.supabase.co';
 const SB_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Inh5aXFscnF5bW1paWFyY2t5d3FzIiwicm9sZSI6ImFub24iLCJpYXQiOjE3Nzg2MDM1OTMsImV4cCI6MjA5NDE3OTU5M30.Vxb1iDn_ecw9w7OA04royIuzXFSjOWD5M3KnHiNRPCo';
 
-const PORTAL_VER = 'v41';
+const PORTAL_VER = 'v43';
 const $ = id => document.getElementById(id);
 function toast(m){ const t=$('toast'); t.textContent=m; t.classList.add('show'); setTimeout(()=>t.classList.remove('show'),2600); }
 
@@ -199,6 +199,7 @@ async function loadDistData(){
 }
 function logout(){
   if(CLIENT && /^knt_/.test(CLIENT.p||'')) sbRpc('portal_end',{p_token:CLIENT.p}).catch(()=>{});
+  _DS={cid:'',items:[],ref:''}; _SUG={}; _DS_ST=null;
   CLIENT=null; STOCK=[]; COMMISSION=null; WA_NUMBER=''; MYCLIENTS=[]; MYPRODUCTS=[];
   const b=$('wa-fab'); if(b) b.remove();
   try{ localStorage.removeItem('kn_portal_session'); }catch(_){}
@@ -391,8 +392,9 @@ async function renderHome(){
   dists.filter(d=>d.status==='Delivered').forEach(d=>{ const name=d.product_name||'-', u=(d.qty_type||'').toLowerCase();
     disp[name+'|'+u]=(disp[name+'|'+u]||0)+(parseFloat(d.qty)||0); });
   // stock = received − dispatched
-  const rows=Object.values(recv).map(r=>({ name:r.name, unit:r.unit, qty:r.qty-(disp[r.name+'|'+r.unit]||0) }))
+  let rows=Object.values(recv).map(r=>({ name:r.name, unit:r.unit, qty:r.qty-(disp[r.name+'|'+r.unit]||0) }))
     .filter(r=>Math.round(r.qty*100)/100>0).sort((a,b)=>a.name.localeCompare(b.name));
+  try{ const full=await sbRpc('portal_my_stock',{p_username:CLIENT.u,p_password:CLIENT.p}); if(Array.isArray(full)) rows=full.map(r=>({name:r.product_name||'-',unit:r.unit,qty:+r.qty})); }catch(_){}   // counted from all entries
   // tiles
   const openReq = bookings.filter(b=>b.status==='requested'||b.status==='available').length;
   const tiles=[];
@@ -952,11 +954,12 @@ async function photoSave(k){
   catch(e){ delete _PHOTO[k]; _photoShow(k); toast(e.message); }
 }
 async function photoView(stop){
-  try{ const r=await sbRpc('portal_photo_get',{p_username:CLIENT.u,p_password:CLIENT.p,p_stop:stop});
+  try{ const r=await sbRpc('portal_photo_get',{p_username:CLIENT.u,p_password:CLIENT.p,p_stop:stop}); _photoFull(r); }catch(e){ toast(e.message); }
+}
+function _photoFull(r){
     if(!/^data:image\/jpeg;base64,/.test(r||'')){ toast('No photo'); return; }
     const o=document.createElement('div'); o.style.cssText='position:fixed;inset:0;background:rgba(0,0,0,.88);display:flex;align-items:center;justify-content:center;z-index:999;padding:16px';
     o.onclick=()=>o.remove(); o.innerHTML='<img alt="Photo" style="max-width:100%;max-height:100%;border-radius:10px" src="'+r+'"/>'; document.body.appendChild(o);
-  }catch(e){ toast(e.message); }
 }
 function _openMapsSearch(nameId,cityId){
   const q=[($(nameId)||{}).value,($(cityId)||{}).value].map(x=>(x||'').trim()).filter(Boolean).join(', ');
@@ -1067,37 +1070,35 @@ async function showDistribute(){
   _activateTab('Distribute');
   const box=$('app').querySelector('.content');
   const clientOpts = MYCLIENTS.map(c=>`<option value="${c.client_id}">${c.client_name||'-'}</option>`).join('');
-  const prodOpts = MYPRODUCTS.map(p=>`<option value="${p.product_id}">${p.product_name||'-'}</option>`).join('');
   box.innerHTML = `
     <div id="ds-dues"></div>
     <div style="background:var(--surface2);border:1px solid var(--border);border-radius:12px;padding:14px;margin-bottom:14px">
-      <div style="font-weight:700;margin-bottom:4px">Log a distribution</div>
-      <div style="font-size:12px;color:var(--text3);margin-bottom:12px">Record material you passed on to one of your clients. We review it before it counts toward commission.</div>
-      <label style="font-size:12px;color:var(--text3)">Client</label>
-      <select id="ds-client" style="width:100%;margin:4px 0 10px" onchange="dsSortProducts()">${clientOpts||'<option value="">No clients linked</option>'}</select>
-      <label style="font-size:12px;color:var(--text3)">Product</label>
-      <select id="ds-prod" style="width:100%;margin:4px 0 10px" onchange="this.dataset.picked='1'">${prodOpts||'<option value="">No products</option>'}</select>
-      <div style="display:flex;gap:8px">
-        <div style="flex:1"><label style="font-size:12px;color:var(--text3)">Qty</label><input id="ds-qty" type="number" min="0" style="width:100%;margin-top:4px"/></div>
-        <div style="flex:1"><label style="font-size:12px;color:var(--text3)">Unit</label><select id="ds-unit" style="width:100%;margin-top:4px"><option value="bundles">Bundles</option><option value="packets">Packets</option><option value="sheets">Sheets</option><option value="kg">KG</option></select></div>
-      </div>
-      <button class="btn" id="ds-btn" style="width:100%;margin-top:12px" onclick="submitDistribution()">Record sale</button>
+      <div style="font-weight:700;margin-bottom:4px">New sale to your client</div>
+      <div style="font-size:12px;color:var(--text2);margin-bottom:12px">Add all the items you gave him, then save once.</div>
+      <label for="ds-client">Client</label>
+      <select id="ds-client" style="margin-bottom:12px" onchange="_DS.cid=this.value;dsPickDraw()">${clientOpts||'<option value="">No clients linked</option>'}</select>
+      <label for="ds-find">Add items</label>
+      <input id="ds-find" placeholder="🔍 Search, like 12.8 UHB" autocomplete="off" oninput="dsPickDraw()"/>
+      <div id="ds-pick" style="max-height:230px;overflow:auto;border:1px solid var(--border);border-radius:10px;margin-top:8px"></div>
+      <div id="ds-items" style="margin-top:14px"></div>
+      <button class="btn" id="ds-btn" style="width:100%;margin-top:12px" onclick="submitDistribution()">Save sale</button>
     </div>
 
     <div class="group-h">📊 Distribution report — category-wise</div>
     <select id="dr-period" style="width:100%;margin-bottom:8px" onchange="_drSetPeriod(this.value)">
       <option value="day">Today</option><option value="week">This week</option><option value="month">This month</option><option value="custom">Custom range</option>
     </select>
-    <div style="display:flex;gap:8px;margin-bottom:10px;align-items:flex-end">
-      <div style="flex:1"><label style="font-size:12px;color:var(--text3)">From</label><input id="dr-from" type="date" style="width:100%;margin-top:4px" onchange="_drCustom()"/></div>
-      <div style="flex:1"><label style="font-size:12px;color:var(--text3)">To</label><input id="dr-to" type="date" style="width:100%;margin-top:4px" onchange="_drCustom()"/></div>
-      <button class="btn btn-ghost" id="dr-pdf" style="white-space:nowrap" onclick="dsReportPdf()">📄 PDF</button>
+    <div style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:10px;align-items:flex-end">
+      <div style="flex:1 1 130px;min-width:0"><label style="font-size:12px;color:var(--text3)">From</label><input id="dr-from" type="date" style="width:100%;margin-top:4px" onchange="_drCustom()"/></div>
+      <div style="flex:1 1 130px;min-width:0"><label style="font-size:12px;color:var(--text3)">To</label><input id="dr-to" type="date" style="width:100%;margin-top:4px" onchange="_drCustom()"/></div>
+      <button class="btn btn-ghost" id="dr-pdf" style="white-space:nowrap;flex:1 0 90px" onclick="dsReportPdf()">📄 PDF</button>
     </div>
     <div id="dr-out"></div>
 
     <div class="group-h" style="margin-top:18px">Your logged distributions</div>
     <div id="ds-history"><div class="empty"><span class="spin" style="border-top-color:var(--green)"></span></div></div>`;
-  dsSortProducts();
+  if(_DS.cid && MYCLIENTS.some(c=>String(c.client_id)===_DS.cid)) $('ds-client').value=_DS.cid; else _DS.cid=$('ds-client').value;
+  dsItemsDraw(); dsPickDraw(); dsStock();
   _drSetPeriod('day');
   loadDistHistory();
   loadMechDues();
@@ -1109,20 +1110,40 @@ async function _suggest(key){
   return _SUG[key];
 }
 const _SUG_LABEL={1:'Used before for this client',2:'Usual for similar clients',3:'Items you use most'};
-async function dsSortProducts(){
-  const cs=$('ds-client'), ps=$('ds-prod'); if(!cs || !ps || !cs.value) return;
-  const cid=cs.value, sug=await _suggest('c:'+cid);
-  if(!$('ds-prod') || $('ds-client').value!==cid) return;       // moved on while loading
-  const keep=ps.dataset.picked ? ps.value : '', seen={};
-  const opt=p=>`<option value="${_esc(p.product_id)}">${_esc(p.product_name||'-')}</option>`;
-  let html='';
-  [1,2,3].forEach(gr=>{ const list=sug.filter(x=>x.grp===gr).map(x=>MYPRODUCTS.find(p=>p.product_name===x.product_name && !seen[p.product_id])).filter(Boolean);
-    list.forEach(p=>{ seen[p.product_id]=1; });
-    if(list.length) html+=`<optgroup label="${_SUG_LABEL[gr]}">${list.map(opt).join('')}</optgroup>`; });
-  const rest=MYPRODUCTS.filter(p=>!seen[p.product_id]).map(opt).join('');
-  ps.innerHTML = (html ? html+`<optgroup label="All other products">${rest}</optgroup>` : rest) || '<option value="">No products</option>';
-  if(keep) ps.value=keep;
+// The sale being made. Kept if he opens another tab and comes back.
+let _DS={cid:'',items:[],ref:''}, _DS_ST=null;
+const _DS_U=[['bundles','Bundles'],['packets','Packets'],['sheets','Sheets'],['kg','KG']];
+async function dsStock(){     // what is lying with him, shown against each item
+  try{ const m={}; (await sbRpc('portal_my_stock',{p_username:CLIENT.u,p_password:CLIENT.p})||[]).forEach(r=>{ m[r.product_id+'|'+r.unit]=+r.qty; }); _DS_ST=m; }catch(_){ _DS_ST=null; }
+  dsItemsNotes();
 }
+async function dsPickDraw(){
+  const el=$('ds-pick'); if(!el) return; const cid=_DS.cid, q=($('ds-find').value||'').toLowerCase().split(/\s+/).filter(Boolean);
+  const sug=cid?await _suggest('c:'+cid):[]; if(!$('ds-pick') || _DS.cid!==cid) return;
+  const on={}; _DS.items.forEach(x=>on[x.p]=1); const seen={}, hit=p=>q.every(w=>(p.product_name||'').toLowerCase().includes(w));
+  const row=(p,u)=>{ seen[p.product_id]=1; return hit(p)?`<div role="button" tabindex="0" onclick="dsAdd('${_esc(p.product_id)}','${_esc(u||'')}')" onkeydown="if(event.key==='Enter')this.click()" style="display:flex;justify-content:space-between;gap:10px;padding:11px 12px;border-bottom:1px solid var(--border);font-size:14px;cursor:pointer"><span>${_esc(p.product_name||'-')}</span><b style="color:var(--green);white-space:nowrap">${on[p.product_id]?'✓ Added':'+ Add'}</b></div>`:''; };
+  const head=t=>`<div style="padding:7px 12px;font-size:11.5px;font-weight:700;color:var(--text2);background:var(--surface3)">${t}</div>`; let html='';
+  [1,2,3].forEach(gr=>{ const r=sug.filter(x=>x.grp===gr).map(x=>{ const p=MYPRODUCTS.find(p=>p.product_name===x.product_name && !seen[p.product_id]); return p?row(p,x.unit):''; }).join(''); if(r) html+=head(_SUG_LABEL[gr])+r; });
+  const rest=MYPRODUCTS.filter(p=>!seen[p.product_id]).map(p=>row(p)).join(''); if(rest) html+=(html?head('All other products'):'')+rest;
+  el.innerHTML=html||`<div style="padding:14px 12px;font-size:13px;color:var(--text2)">${q.length?'No product with this name':'No products'}</div>`;
+}
+function dsAdd(pid,u){
+  const ex=_DS.items.findIndex(x=>String(x.p)===pid); let i=ex;
+  if(ex<0){ const p=MYPRODUCTS.find(x=>String(x.product_id)===pid); if(!p) return; u=(u||'').toLowerCase(); _DS.items.push({p:pid,n:p.product_name,q:'',u:_DS_U.some(x=>x[0]===u)?u:'bundles'}); i=_DS.items.length-1; _DS.ref=''; }
+  const y=$('ds-pick').scrollTop; dsItemsDraw(); dsPickDraw().then(()=>{ if($('ds-pick')) $('ds-pick').scrollTop=y; }); const inp=$('dsq-'+i); if(inp){ inp.focus(); inp.scrollIntoView({block:'center'}); }
+}
+function dsItemsDraw(){
+  const el=$('ds-items'); if(!el) return; const n=_DS.items.length;
+  el.innerHTML=n?`<label>Items in this sale (${n})</label>`+_DS.items.map((x,i)=>`<div style="border:1px solid var(--border);border-radius:10px;padding:10px;margin-bottom:8px;background:var(--surface)">
+      <div style="display:flex;justify-content:space-between;gap:8px;align-items:center"><b style="font-size:14px">${i+1}. ${_esc(x.n)}</b><span role="button" aria-label="Remove ${_esc(x.n)}" style="color:var(--red);cursor:pointer;padding:4px 8px;font-size:16px" onclick="dsDrop(${i})">✕</span></div>
+      <div style="display:flex;gap:8px;margin-top:6px"><input id="dsq-${i}" aria-label="Quantity of ${_esc(x.n)}" type="number" inputmode="decimal" min="0" step="any" placeholder="Qty" value="${_esc(x.q)}" style="flex:1" oninput="_DS.items[${i}].q=this.value;_DS.ref='';dsItemsNotes()"/>
+        <select aria-label="Unit of ${_esc(x.n)}" style="flex:1" onchange="_DS.items[${i}].u=this.value;_DS.ref='';dsItemsNotes()">${_DS_U.map(u=>`<option value="${u[0]}"${x.u===u[0]?' selected':''}>${u[1]}</option>`).join('')}</select></div>
+      <div id="dsn-${i}" style="font-size:12px;margin-top:5px"></div></div>`).join(''):'<div style="font-size:13px;color:var(--text2);padding:4px 2px">No items yet. Tap a product above to add it.</div>';
+  const b=$('ds-btn'); if(b && !b.disabled) b.textContent=n?`Save sale (${n} ${n===1?'item':'items'})`:'Save sale'; dsItemsNotes();
+}
+function dsItemsNotes(){ if(!_DS_ST) return; _DS.items.forEach((x,i)=>{ const el=$('dsn-'+i); if(!el) return; const have=Math.max(0,_DS_ST[x.p+'|'+x.u]||0), q=parseFloat(x.q)||0, r=Math.round(have*100)/100;
+  el.textContent=`You have ${r} ${x.u}`+(q>have?', so this item goes to K N Papers for review':''); el.style.color=q>have?'var(--amber)':'var(--text2)'; }); }
+function dsDrop(i){ _DS.items.splice(i,1); _DS.ref=''; dsItemsDraw(); dsPickDraw(); }
 let _drRows=[], _drFrom='', _drTo='';
 function _drIso(d){ return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0'); }
 function _drSetPeriod(p){
@@ -1238,27 +1259,29 @@ async function loadDistHistory(){
   if(!rows.length){ el.innerHTML='<div class="empty">No distributions logged yet.</div>'; return; }
   const fmt=d=>{ if(!d)return''; const t=new Date(d); return isNaN(t)?d:t.toLocaleDateString('en-IN',{day:'numeric',month:'short'}); };
   const pill=s=> s==='Delivered'?'<span class="pill pill-green">APPROVED ✓</span>': s==='Cancelled'?'<span class="pill pill-red">REJECTED</span>':'<span class="pill pill-amber">IN REVIEW</span>';
-  el.innerHTML=rows.map(r=>`
-    <div class="booking">${pill(r.status)}
-      <div class="b-prod">${r.product_name||'-'} → ${r.end_client_name||'-'}</div>
-      <div class="b-meta">${r.qty} ${r.qty_type||''} • ${fmt(r.order_date)}</div>
-    </div>`).join('');
+  const gs=[]; rows.forEach(r=>{ const key=(r.end_client_name||'')+'|'+(r.saved_at||Math.random()), g=gs[gs.length-1]; if(g && g.key===key) g.rows.push(r); else gs.push({key,rows:[r]}); });
+  el.innerHTML=gs.slice(0,60).map(g=>{ const r=g.rows[0]; return `
+    <div class="booking"><div class="b-prod">${_esc(r.end_client_name||'-')}</div>
+      <div class="b-meta" style="margin-bottom:4px">${fmt(r.order_date)} • ${g.rows.length} ${g.rows.length===1?'item':'items'}</div>
+      ${g.rows.map(x=>`<div class="dc-line"><span class="nm">${_esc(x.product_name||'-')}</span><span class="q">${_esc(x.qty)} ${_esc(x.qty_type||'')} ${pill(x.status).replace('class="pill','style="float:none;margin-left:4px" class="pill')}</span></div>`).join('')}
+    </div>`; }).join('');
 }
 async function submitDistribution(){
-  const cid=$('ds-client').value, pid=$('ds-prod').value, qty=parseFloat($('ds-qty').value), unit=$('ds-unit').value;
-  if(!cid){ toast('Pick a client'); return; }
-  if(!pid){ toast('Pick a product'); return; }
-  if(!qty||qty<=0){ toast('Enter a quantity'); return; }
-  const btn=$('ds-btn'); btn.disabled=true; btn.innerHTML='<span class="spin"></span>';
+  const cid=_DS.cid; if(!cid){ toast('Pick a client'); return; }
+  if(!_DS.items.length){ toast('Add at least one item'); return; }
+  const k=_DS.items.findIndex(x=>!(parseFloat(x.q)>0)); if(k>=0){ toast('Enter the quantity of '+_DS.items[k].n); $('dsq-'+k).focus(); return; }
+  if(!_DS.ref) _DS.ref=Date.now().toString(36)+Math.random().toString(36).slice(2,12);       // same sale = same number, so it can never save twice
+  const btn=$('ds-btn'); btn.disabled=true; btn.innerHTML='<span class="spin"></span>'; let out=null;
   try{
-    const res = await sbRpc('portal_log_distribution',{p_username:CLIENT.u,p_password:CLIENT.p,p_end_client:cid,p_product:pid,p_qty:qty,p_qty_type:unit});
-    delete _SUG['c:'+$('ds-client').value]; dsSortProducts();
-    const status = (typeof res==='string') ? res : (Array.isArray(res)?res[0]:'');
-    toast(status==='Delivered' ? 'Done — sold from your stock' : 'You\'re short of stock — sent to us for review');
-    $('ds-qty').value='';
-    loadDistHistory();
-  }catch(e){ toast(e.message); btn.disabled=false; btn.textContent='Record sale'; return; }
-  btn.disabled=false; btn.textContent='Record sale';
+    try{ out=await sbRpc('portal_log_distribution_many',{p_username:CLIENT.u,p_password:CLIENT.p,p_end_client:cid,p_items:_DS.items.map(x=>({p:x.p,q:String(parseFloat(x.q)),u:x.u})),p_ref:_DS.ref}); }
+    catch(e){ if(!/failed \(404\)/.test(e.message)) throw e;       // database part not added yet: one by one
+      out=[]; while(_DS.items.length){ const x=_DS.items[0], r=await sbRpc('portal_log_distribution',{p_username:CLIENT.u,p_password:CLIENT.p,p_end_client:cid,p_product:x.p,p_qty:parseFloat(x.q),p_qty_type:x.u}); out.push({n:x.n,s:Array.isArray(r)?r[0]:r}); _DS.items.shift(); } }
+    out=out||[]; const a=out.filter(x=>x.s==='Delivered').length, b=out.length-a;
+    toast(`${out.length} ${out.length===1?'item':'items'} saved`+(b?`. ${b} sent to K N Papers for review`:''));
+    _DS.items=[]; _DS.ref=''; delete _SUG['c:'+cid]; if($('ds-find')) $('ds-find').value='';
+  }catch(e){ const m=(e.message.match(/"message":"([^"]+)"/)||[])[1]; toast(m||'Not saved. Check your internet and press again.'); }
+  if($('ds-btn')) $('ds-btn').disabled=false;
+  if($('ds-items')){ dsItemsDraw(); if(out){ dsPickDraw(); dsStock(); loadDistHistory(); loadDistReport(); } }
 }
 
 // "My Requests" — requested → available (Book) → booked. Status-aware.
@@ -1557,7 +1580,7 @@ async function driverLoginByCode(code){
   code=(code||'').trim().toUpperCase();
   if(!code){ renderDriverLogin('Enter your code'); return; }
   const btn=$('drv-btn'); if(btn){ btn.disabled=true; btn.innerHTML='<span class="spin"></span>'; }
-  if(/^R[0-9A-F]{11}$/.test(code)) return runLogin(code);      // route made by K N Papers
+  const nw=await runLogin(code); if(nw!=='old') return;        // page with the Delivered button
   let res;
   try{ res = await sbRpc('driver_login',{p_code:code}); }
   catch(e){ _drvOffline(code); return; }
@@ -1620,18 +1643,19 @@ function _drvRecheck(){
 document.addEventListener('visibilitychange',_drvRecheck);
 window.addEventListener('pageshow',e=>{ if(e.persisted) _drvRecheck(); });
 
-/* ===================== K N PAPERS' OWN DELIVERY ROUTE (codes starting with R) ===================== */
+/* ===================== DELIVERY MAN'S PAGE: K N Papers' route (codes starting with R) and clients' trips ===================== */
 let RUN=null;
 function _runPos(t){ t=String(t||''); try{ t=decodeURIComponent(t); }catch(_){}
   const m=t.match(/!3d(-?\d+\.\d+)!4d(-?\d+\.\d+)/)||t.match(/[?&](?:query|q|ll|destination)=(-?\d+\.\d+),\s*(-?\d+\.\d+)/)||t.match(/@(-?\d+\.\d+),(-?\d+\.\d+)/); return m?m[1]+','+m[2]:''; }
 async function runLogin(code){
+  const own=!/^R[0-9A-F]{11}$/.test(code);                     // a client's trip also opens on the older page if the database is not updated
   let r; try{ r=await sbRpc('driver_run',{p_code:code}); }
-  catch(e){ if(/failed \(404\)/.test(e.message)){ _drvExpire(); return; } _drvOffline(code); return; }
-  if(!r || !(r.left>0)){ RUN=null; _drvExpire(); return; }
+  catch(e){ if(/failed \(404\)/.test(e.message)){ if(own) return 'old'; _drvExpire(); return; } _drvOffline(code); return; }
+  if(!r || !(r.left>0)){ RUN=null; if(own) return 'old'; _drvExpire(); return; }
   _runSet(code,r);
 }
 function _runSet(code,r){
-  RUN=r; DRIVER={code,name:r.driver||'',owner:'SHRI K N PAPERS',deadline:Date.now()+r.left*1000,run:true};
+  RUN=r; DRIVER={code,name:r.driver||'',owner:r.owner||'SHRI K N PAPERS',deadline:Date.now()+r.left*1000,run:true};
   try{ localStorage.setItem('kn_driver_session',JSON.stringify({code})); }catch(_){}       // only the code is kept
   clearTimeout(_DRV_TIMER); _DRV_TIMER=setTimeout(_drvExpire,Math.max(0,DRIVER.deadline-Date.now())); runDraw();
 }
@@ -1643,7 +1667,7 @@ function runDraw(){
     <div class="topbar"><div class="brand">🚚 Delivery</div><span style="font-size:12px;color:var(--text2);cursor:pointer" onclick="driverLogout()">Finish</span></div>
     <div class="content">
       <div style="background:var(--surface2);border:1px solid var(--border);border-radius:12px;padding:12px 14px;margin-bottom:12px">
-        <div style="font-weight:700">SHRI K N PAPERS</div>
+        <div style="font-weight:700">${_esc(DRIVER.owner)}</div>
         <div style="font-size:12.5px;color:var(--text2);margin-top:2px">${_esc(DRIVER.name)} • Open till <b style="color:var(--amber)">${_clock(new Date(DRIVER.deadline))}</b></div>
         <div style="font-weight:700;margin-top:8px">${n-left.length} of ${n} finished</div>
         <div style="height:8px;border-radius:4px;background:var(--surface3);margin-top:6px;overflow:hidden"><div style="height:100%;width:${n?Math.round((n-left.length)/n*100):0}%;background:var(--green)"></div></div>
@@ -1760,13 +1784,13 @@ function dvTick(key,on){ _DV_SEL=_DV_SEL.filter(k=>k!==key); if(on) _DV_SEL.push
 function dvSetWho(own){
   _DV_OWN=own;
   document.querySelectorAll('#dv-who .tab').forEach(t=>t.classList.toggle('on',(t.dataset.o==='1')===own));
-  if($('dv-who-hint')) $('dv-who-hint').textContent = own ? 'He also sees the challan: items and quantity, no prices.' : 'He sees only the address, phone and directions.';
+  if($('dv-who-hint')) $('dv-who-hint').textContent = own ? 'He also sees the challan, no prices. Items you add here go out of your stock when he presses Delivered, so do not save them again in Distribute.' : 'He sees only the address, phone and directions.';
   dvItemsRender();
 }
 // Items for a place start from the sales logged for that client in Distribute.
 function _dvItemsFor(key){
   if(!_DV_ITEMS[key]) _DV_ITEMS[key]=_DV_SALES.filter(x=>'c:'+x.client_id===key)
-    .map(x=>({n:x.product_name,q:String(parseFloat(x.qty)||x.qty),u:x.qty_type,on:!!x.is_today,old:!x.is_today}));
+    .map(x=>({n:x.product_name,q:String(parseFloat(x.qty)||x.qty),u:x.qty_type,on:!!x.is_today,old:!x.is_today,s:1}));     // s = sale already saved, so his stock is already less
   return _DV_ITEMS[key];
 }
 let _DV_DRAFT={};      // what is typed but not yet added, kept when the boxes redraw
@@ -1788,7 +1812,7 @@ function dvItemsRender(){
         ${its.length?'':'<div style="font-size:12px;color:var(--text3);margin-bottom:6px">No sale logged today or yesterday. Add the items below.</div>'}
         ${its.map((x,j)=>`<label style="display:flex;align-items:center;gap:10px;padding:6px 0;cursor:pointer">
           <input type="checkbox" style="width:18px;height:18px;flex:0 0 auto" ${x.on?'checked':''} onchange="_DV_ITEMS[_DV_SEL[${i}]][${j}].on=this.checked"/>
-          <span style="flex:1;font-size:13px">${_esc(x.n)}${x.old?' <span style="color:var(--text3);font-size:11px">yesterday</span>':''}</span><b style="font-size:13px;white-space:nowrap">${_esc(x.q)} ${_esc(_unit(x.u))}</b></label>`).join('')}
+          <span style="flex:1;font-size:13px">${_esc(x.n)}${x.old?' <span style="color:var(--text3);font-size:11px">yesterday</span>':''}<span style="display:block;font-size:11.5px;color:var(--text2)">${x.s?'Saved in Distribute, already out of your stock':'Goes out of your stock when he presses Delivered'}</span></span><b style="font-size:13px;white-space:nowrap">${_esc(x.q)} ${_esc(_unit(x.u))}</b></label>`).join('')}
         ${[1,2,3].map(gr=>{ const cs=chips.filter(c=>c.grp===gr); return cs.length?`<div style="font-size:12px;color:var(--text3);margin:8px 0 5px">${_SUG_LABEL[gr]}</div>
         <div style="display:flex;gap:6px;flex-wrap:wrap">${cs.map(c=>`<span class="tab" style="white-space:normal;padding:7px 12px;font-size:12px" data-n="${_esc(c.product_name)}" data-u="${_esc(c.unit||'')}" onclick="dvPickItem(${i},this)">${_esc(c.product_name)}</span>`).join('')}</div>`:''; }).join('')}
         <input id="di-n-${i}" list="dv-prods-${i}" placeholder="Search or type an item" style="margin:8px 0 6px" value="${_esc(dr.n||'')}"/>
@@ -1836,7 +1860,7 @@ async function dvSend(){
     // an item typed but not yet added must not be lost
     for(let i=0;i<_DV_SEL.length;i++){ if(($('di-n-'+i)&&$('di-n-'+i).value.trim()) && !dvItemAdd(i)) return; }
     items={}; const empty=[];
-    _DV_SEL.forEach(k=>{ const a=_dvItemsFor(k).filter(x=>x.on).map(x=>({n:x.n,q:x.q,u:x.u}));
+    _DV_SEL.forEach(k=>{ const a=_dvItemsFor(k).filter(x=>x.on).map(x=>x.s?{n:x.n,q:x.q,u:x.u,s:1}:{n:x.n,q:x.q,u:x.u});
       if(a.length) items[k]=a; else empty.push((_DV_ALL.find(x=>x.key===k)||{}).name); });
     if(empty.length && !confirm('No items on the challan for '+empty.join(', ')+'. Create the link anyway?')) return;
   }
@@ -1853,14 +1877,16 @@ async function dvSend(){
 async function dvLoadDrivers(){
   const el=$('dv-drivers'); if(!el) return;
   let rows=[]; try{ rows=await sbRpc('driver_list',{p_username:CLIENT.u,p_password:CLIENT.p})||[]; }catch(e){ el.innerHTML='<div class="empty">Could not load your trips.</div>'; return; }
-  el.innerHTML = rows.length ? '<div class="group-h">Trips</div>'+rows.map(d=>{
+  const tr={}; try{ (await sbRpc('driver_trips',{p_username:CLIENT.u,p_password:CLIENT.p})||[]).forEach(x=>{ (tr[x.id]=tr[x.id]||[]).push(x); }); }catch(_){}
+  if(!$('dv-drivers')) return;
+  el.innerHTML = rows.length ? '<div class="group-h">Trips <span role="button" style="float:right;text-transform:none;letter-spacing:0;cursor:pointer" onclick="dvLoadDrivers()">↻ Refresh</span></div>'+rows.map(d=>{
     const live=d.seconds_left>0, till=_clock(new Date(Date.now()+d.seconds_left*1000));
     const msg='Delivery for '+(d.name||'')+'\n'+_shareLink(d.code)+'\nOpen till '+till;
     return `
     <div class="booking ${live?'confirmed':'rejected'}">
       <span class="pill ${live?'pill-green':'pill-red'}">${live?'OPEN TILL '+till:'CLOSED'}</span>
       <div class="b-prod">${_esc(d.name||'-')}</div>
-      <div class="b-meta">${_esc(d.places||'')}${d.has_challan?' • with challan':''}</div>
+      ${tr[d.id]?`<div class="b-meta" style="margin-bottom:4px">${tr[d.id].filter(x=>x.status==='done').length} of ${tr[d.id].length} delivered</div>`+tr[d.id].map(x=>_tripStop(x)).join(''):`<div class="b-meta">${_esc(d.places||'')}${d.has_challan?' • with challan':''}</div>`}
       <div style="display:flex;gap:8px;margin-top:8px;flex-wrap:wrap">
         ${live?`<a class="btn" style="flex:1;padding:8px;font-size:12px;text-align:center;text-decoration:none" href="https://wa.me/?text=${encodeURIComponent(msg).replace(/'/g,'%27')}" target="_blank" rel="noopener">📲 WhatsApp</a>
         <button class="btn btn-ghost" style="flex:1;padding:8px;font-size:12px" onclick="dvCopy('${_esc(d.code)}')">Copy link</button>`:''}
@@ -1869,6 +1895,14 @@ async function dvLoadDrivers(){
       </div>
     </div>`; }).join('') : '';
 }
+function _tripStop(x){
+  const a=x.auto||[], out=a.filter(i=>i.st==='Delivered').length, rev=a.filter(i=>i.st==='Review').length, un=a.filter(i=>i.st==='unknown').map(i=>i.n);
+  const say=[out?out+(out===1?' item':' items')+' out of your stock':'', rev?rev+' short, sent to K N Papers for review':'', un.length?'Not counted, name not in the product list: '+un.join(', '):''].filter(Boolean).join('. ');
+  return `<div style="border-top:1px solid var(--border);padding:7px 0;font-size:13px"><b>${x.status==='done'?'✅':x.status==='failed'?'❌':'⏳'} ${_esc(x.name||'-')}</b>
+    ${x.done_at?`<div style="font-size:12px;color:${x.status==='failed'?'var(--red)':'var(--text2)'}">${_clock(new Date(x.done_at))}${x.note?', '+_esc(x.note):''}${x.has_photo?` <span role="button" style="color:var(--green);cursor:pointer" onclick="tripPhoto('${_esc(x.id)}','${_esc(x.stop)}')">📷 Photo</span>`:''}</div>`:''}
+    ${say?`<div style="font-size:12px;color:var(--text2)">${_esc(say)}</div>`:''}</div>`;
+}
+async function tripPhoto(id,stop){ try{ const r=await sbRpc('driver_trip_photo',{p_username:CLIENT.u,p_password:CLIENT.p,p_id:id,p_stop:stop}); _photoFull(r); }catch(e){ toast(e.message); } }
 function dvCopy(code){ const t=_shareLink(code); try{ navigator.clipboard.writeText(t); toast('Link copied'); }catch(_){ prompt('Copy this link:', t); } }
 async function dvExtend(id){
   try{ await sbRpc('driver_extend',{p_username:CLIENT.u,p_password:CLIENT.p,p_id:id,p_minutes:60}); dvLoadDrivers(); }catch(e){ toast(e.message); }
