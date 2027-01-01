@@ -117,7 +117,7 @@
 const SB_URL = 'https://xyiqlrqymmiiarckywqs.supabase.co';
 const SB_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Inh5aXFscnF5bW1paWFyY2t5d3FzIiwicm9sZSI6ImFub24iLCJpYXQiOjE3Nzg2MDM1OTMsImV4cCI6MjA5NDE3OTU5M30.Vxb1iDn_ecw9w7OA04royIuzXFSjOWD5M3KnHiNRPCo';
 
-const PORTAL_VER = 'v35';
+const PORTAL_VER = 'v36';
 const $ = id => document.getElementById(id);
 function toast(m){ const t=$('toast'); t.textContent=m; t.classList.add('show'); setTimeout(()=>t.classList.remove('show'),2600); }
 
@@ -893,6 +893,8 @@ async function showMyClients(){
       <input id="rc-phone" style="width:100%;margin:4px 0 10px" placeholder="Mobile number" inputmode="tel"/>
       <label style="font-size:12px;color:var(--text3)">City (optional)</label>
       <input id="rc-city" style="width:100%;margin:4px 0 10px" placeholder="City"/>
+      <label style="font-size:12px;color:var(--text3)">Address</label>
+      <input id="rc-addr" style="width:100%;margin:4px 0 10px" placeholder="Shop no, street, area"/>
       <label style="font-size:12px;color:var(--text3)">What type of client?</label>
       <select id="rc-type" style="width:100%;margin:4px 0 10px"><option value="">Select type</option><option>Xerox</option><option>Printer</option><option>Canvasser</option><option>Other</option></select>
       <div style="display:flex;justify-content:space-between;align-items:center"><label style="font-size:12px;color:var(--text3)">Google Maps link (optional)</label>
@@ -951,9 +953,9 @@ async function submitRefClient(){
   if(rawMap && !map){ toast('That is not a Google Maps link'); return; }
   const btn=$('rc-btn'); if(btn){ btn.disabled=true; btn.innerHTML='<span class="spin"></span>'; }
   try{
-    await sbRpc('portal_add_referral_client',{p_username:CLIENT.u,p_password:CLIENT.p,p_name:name,p_phone:phone,p_city:city,p_map_link:map,p_category:$('rc-type').value});
+    await sbRpc('portal_add_referral_client',{p_username:CLIENT.u,p_password:CLIENT.p,p_name:name,p_phone:phone,p_city:city,p_map_link:map,p_category:$('rc-type').value,p_address:($('rc-addr').value||'').trim()});
     toast('Submitted for approval');
-    $('rc-name').value=''; $('rc-phone').value=''; $('rc-city').value=''; $('rc-map').value=''; $('rc-type').value='';
+    $('rc-name').value=''; $('rc-phone').value=''; $('rc-city').value=''; $('rc-map').value=''; $('rc-type').value=''; $('rc-addr').value='';
     loadMyRefRequests();
   }catch(e){ toast(e.message); }
   if(btn){ btn.disabled=false; btn.textContent='Submit for approval'; }
@@ -1447,6 +1449,18 @@ function _drvOffline(code){
       <button class="btn" style="width:100%" onclick="driverLoginByCode('${_esc(code)}')">Try again</button></div>`;
 }
 
+function _unit(u){ return ({bundles:'bundles',packets:'packets',sheets:'sheets',kg:'kg',reams:'reams',pcs:'pcs'})[String(u||'').toLowerCase()]||String(u||''); }
+// Items and quantity only. Prices are never sent to the driver.
+function _challanHtml(items){
+  if(!Array.isArray(items) || !items.length) return '';
+  const tot={}; items.forEach(x=>{ const u=_unit(x.u); tot[u]=(tot[u]||0)+(parseFloat(x.q)||0); });
+  const row='display:flex;justify-content:space-between;gap:12px;padding:7px 0;border-top:1px solid var(--border);font-size:14px';
+  return `<div style="margin-top:10px;border:1px solid var(--border);border-radius:10px;padding:10px 12px">
+    <div style="font-size:12px;font-weight:700;color:var(--amber);margin-bottom:6px">📄 Delivery challan</div>
+    ${items.map(x=>`<div style="${row}"><span>${_esc(x.n)}</span><b style="white-space:nowrap">${_esc(x.q)} ${_esc(_unit(x.u))}</b></div>`).join('')}
+    <div style="${row};color:var(--text3)"><span>Total</span><b style="text-align:right">${Object.keys(tot).map(u=>(Math.round(tot[u]*100)/100)+' '+_esc(u)).join(', ')}</b></div>
+  </div>`;
+}
 function renderDriver(rows){
   clearTimeout(_DRV_TIMER);
   _DRV_TIMER=setTimeout(_drvExpire, Math.max(0, DRIVER.deadline-Date.now()));
@@ -1466,6 +1480,7 @@ function renderDriver(rows){
             ${d.phone?`<a class="btn btn-ghost" style="flex:1;text-align:center;text-decoration:none;padding:9px" href="${_telUrl(d.phone)}">📞 Call</a>`:''}
             <a class="btn" style="flex:1;text-align:center;text-decoration:none;padding:9px" href="${_esc(_dirUrl(d))}" target="_blank" rel="noopener">➡️ Get Directions</a>
           </div>
+          ${_challanHtml(d.items)}
         </div>`).join('') : '<div class="empty">No places in this trip.</div>'}</div>
     </div>`;
 }
@@ -1479,11 +1494,11 @@ document.addEventListener('visibilitychange',_drvRecheck);
 window.addEventListener('pageshow',e=>{ if(e.persisted) _drvRecheck(); });
 
 /* ===================== CLIENT: send a delivery man ===================== */
-let _DV_ALL=[], _DV_SEL=[], _DV_MIN='60';
+let _DV_ALL=[], _DV_SEL=[], _DV_MIN='60', _DV_OWN=false, _DV_SALES=[], _DV_ITEMS={};
 async function showDelivery(){
   $('app').innerHTML = _topbarHtml() + _tabsHtml() + '<div class="content"></div>';
   _activateTab('Delivery');
-  _DV_SEL=[]; _DV_MIN='60';
+  _DV_SEL=[]; _DV_MIN='60'; _DV_OWN=false; _DV_ITEMS={};
   const card='background:var(--surface2);border:1px solid var(--border);border-radius:12px;padding:14px;margin-bottom:14px';
   const lb='font-size:12px;color:var(--text3)';
   $('app').querySelector('.content').innerHTML = `
@@ -1496,6 +1511,13 @@ async function showDelivery(){
       <input id="dv-find" style="margin:4px 0 8px" placeholder="Search a place" oninput="dvPickRender()"/>
       <div id="dv-pick" style="max-height:240px;overflow:auto;border:1px solid var(--border);border-radius:10px"></div>
       <div id="dv-count" style="${lb};margin:6px 0 12px"></div>
+      <label style="${lb}">Who is going?</label>
+      <div id="dv-who" style="display:flex;gap:6px;flex-wrap:wrap;margin:6px 0 4px">
+        <div class="tab" data-o="0" onclick="dvSetWho(false)">Outside delivery guy</div>
+        <div class="tab" data-o="1" onclick="dvSetWho(true)">My own man</div>
+      </div>
+      <div id="dv-who-hint" style="${lb};margin-bottom:12px"></div>
+      <div id="dv-items"></div>
       <label style="${lb}">Keep it open for</label>
       <div id="dv-time" style="display:flex;gap:6px;flex-wrap:wrap;margin:6px 0 8px">
         ${[['60','1 hour'],['120','2 hours'],['240','4 hours'],['till','Till a time']].map(x=>`<div class="tab" data-m="${x[0]}" onclick="dvSetTime('${x[0]}')">${x[1]}</div>`).join('')}
@@ -1506,7 +1528,7 @@ async function showDelivery(){
     <div id="dv-drivers"></div>
     <div style="${card}">
       <div style="font-weight:700;margin-bottom:4px">📍 Add a new place</div>
-      <div style="${lb};margin-bottom:12px">For a place that isn't in your client list.</div>
+      <div style="${lb};margin-bottom:12px">For a place that isn't in your client list. K N Papers can also see the places you add.</div>
       <input id="pl-name" style="margin:4px 0 8px" placeholder="Place / shop name"/>
       <input id="pl-phone" style="margin:4px 0 8px" placeholder="Phone" inputmode="tel"/>
       <input id="pl-address" style="margin:4px 0 8px" placeholder="Address"/>
@@ -1515,7 +1537,7 @@ async function showDelivery(){
       <button class="btn" id="pl-add" style="width:100%" onclick="plAddPlace()">Add place</button>
       <div id="pl-list" style="margin-top:12px"></div>
     </div>`;
-  dvSetTime('60');
+  dvSetTime('60'); dvSetWho(false);
   dvLoadDrivers();
   await dvLoadPick();
 }
@@ -1525,6 +1547,7 @@ async function dvLoadPick(){
   let places=[], pins={};
   try{ (await sbRpc('portal_my_client_pins',{p_username:CLIENT.u,p_password:CLIENT.p})||[]).forEach(x=>{ pins[x.client_id]=x.map_link; }); }catch(_){}
   try{ places=await sbRpc('place_list',{p_username:CLIENT.u,p_password:CLIENT.p})||[]; }catch(_){}
+  try{ _DV_SALES=await sbRpc('portal_recent_sales',{p_username:CLIENT.u,p_password:CLIENT.p})||[]; }catch(_){ _DV_SALES=[]; }
   _DV_ALL = places.map(p=>({key:'p:'+p.id,name:p.name,sub:p.city,pin:!!_mapUrl(p.map_link),addr:!!p.address}))
     .concat(MYCLIENTS.map(c=>({key:'c:'+c.client_id,name:c.client_name,sub:'',pin:!!_mapUrl(pins[c.client_id])})))
     .sort((a,b)=>(a.name||'').localeCompare(b.name||''));
@@ -1542,8 +1565,45 @@ function dvPickRender(){
       ${x.pin?'<span style="font-size:11px;color:var(--green)">📍</span>':'<span style="font-size:11px;color:var(--text3)">no map link</span>'}
     </label>`).join('') : '<div class="empty">'+(_DV_ALL.length?'No match.':'No places yet. Add one below.')+'</div>';
   const n=_DV_SEL.length; if($('dv-count')) $('dv-count').textContent = n ? n+' place'+(n>1?'s':'')+' selected' : 'Nothing selected yet';
+  dvItemsRender();
 }
 function dvTick(key,on){ _DV_SEL=_DV_SEL.filter(k=>k!==key); if(on) _DV_SEL.push(key); dvPickRender(); }
+function dvSetWho(own){
+  _DV_OWN=own;
+  document.querySelectorAll('#dv-who .tab').forEach(t=>t.classList.toggle('on',(t.dataset.o==='1')===own));
+  if($('dv-who-hint')) $('dv-who-hint').textContent = own ? 'He also sees the challan: items and quantity, no prices.' : 'He sees only the address, phone and directions.';
+  dvItemsRender();
+}
+// Items for a place start from the sales logged for that client in Distribute.
+function _dvItemsFor(key){
+  if(!_DV_ITEMS[key]) _DV_ITEMS[key]=_DV_SALES.filter(x=>'c:'+x.client_id===key)
+    .map(x=>({n:x.product_name,q:String(parseFloat(x.qty)||x.qty),u:x.qty_type,on:!!x.is_today,old:!x.is_today}));
+  return _DV_ITEMS[key];
+}
+function dvItemsRender(){
+  const el=$('dv-items'); if(!el) return;
+  if(!_DV_OWN || !_DV_SEL.length){ el.innerHTML=''; return; }
+  el.innerHTML = '<datalist id="dv-prods">'+MYPRODUCTS.map(p=>'<option value="'+_esc(p.product_name)+'">').join('')+'</datalist>'
+    + _DV_SEL.map((key,i)=>{ const pl=_DV_ALL.find(x=>x.key===key)||{}, its=_dvItemsFor(key);
+      return `<div style="border:1px solid var(--border);border-radius:10px;padding:10px 12px;margin-bottom:10px">
+        <div style="font-weight:700;font-size:13px;margin-bottom:4px">📄 Challan for ${_esc(pl.name||'')}</div>
+        ${its.length?'':'<div style="font-size:12px;color:var(--text3);margin-bottom:6px">No sale logged today or yesterday. Add the items below.</div>'}
+        ${its.map((x,j)=>`<label style="display:flex;align-items:center;gap:10px;padding:6px 0;cursor:pointer">
+          <input type="checkbox" style="width:18px;height:18px;flex:0 0 auto" ${x.on?'checked':''} onchange="_DV_ITEMS[_DV_SEL[${i}]][${j}].on=this.checked"/>
+          <span style="flex:1;font-size:13px">${_esc(x.n)}${x.old?' <span style="color:var(--text3);font-size:11px">yesterday</span>':''}</span><b style="font-size:13px;white-space:nowrap">${_esc(x.q)} ${_esc(_unit(x.u))}</b></label>`).join('')}
+        <input id="di-n-${i}" list="dv-prods" placeholder="Add an item" style="margin:6px 0"/>
+        <div style="display:flex;gap:6px">
+          <input id="di-q-${i}" type="number" min="0" step="any" placeholder="Qty" style="flex:1;min-width:0"/>
+          <select id="di-u-${i}" style="flex:1;min-width:0"><option value="bundles">Bundles</option><option value="packets">Packets</option><option value="sheets">Sheets</option><option value="kg">KG</option></select>
+          <button class="btn btn-ghost" style="padding:8px 14px" onclick="dvItemAdd(${i})">Add</button>
+        </div></div>`; }).join('');
+}
+function dvItemAdd(i){
+  const n=($('di-n-'+i).value||'').trim(), q=parseFloat($('di-q-'+i).value);
+  if(!n){ toast('Enter the item'); return false; }
+  if(!(q>0)){ toast('Enter the quantity'); return false; }
+  _dvItemsFor(_DV_SEL[i]).push({n,q:String(q),u:$('di-u-'+i).value,on:true}); dvItemsRender(); return true;
+}
 function dvSetTime(m){
   _DV_MIN=m;
   document.querySelectorAll('#dv-time .tab').forEach(t=>t.classList.toggle('on',t.dataset.m===m));
@@ -1561,10 +1621,19 @@ async function dvSend(){
   if(!name){ toast('Enter his name'); return; }
   if(!_DV_SEL.length){ toast('Tick at least one place'); return; }
   const mins=_dvMinutes(); if(!mins){ toast('Choose the time'); return; }
+  let items=null;
+  if(_DV_OWN){
+    // an item typed but not yet added must not be lost
+    for(let i=0;i<_DV_SEL.length;i++){ if(($('di-n-'+i)&&$('di-n-'+i).value.trim()) && !dvItemAdd(i)) return; }
+    items={}; const empty=[];
+    _DV_SEL.forEach(k=>{ const a=_dvItemsFor(k).filter(x=>x.on).map(x=>({n:x.n,q:x.q,u:x.u}));
+      if(a.length) items[k]=a; else empty.push((_DV_ALL.find(x=>x.key===k)||{}).name); });
+    if(empty.length && !confirm('No items on the challan for '+empty.join(', ')+'. Create the link anyway?')) return;
+  }
   const btn=$('dv-add'); btn.disabled=true; btn.innerHTML='<span class="spin"></span>';
   try{
-    await sbRpc('driver_add',{p_username:CLIENT.u,p_password:CLIENT.p,p_name:name,p_stops:_DV_SEL,p_minutes:mins});
-    _DV_SEL=[]; if($('dv-find')) $('dv-find').value=''; dvPickRender();
+    await sbRpc('driver_add',{p_username:CLIENT.u,p_password:CLIENT.p,p_name:name,p_stops:_DV_SEL,p_minutes:mins,p_items:items});
+    _DV_SEL=[]; _DV_ITEMS={}; if($('dv-find')) $('dv-find').value=''; dvPickRender();
     await dvLoadDrivers();
     toast('Link ready. Send it to him now.');
     const l=$('dv-drivers'); if(l) l.scrollIntoView({behavior:'smooth',block:'center'});
@@ -1581,7 +1650,7 @@ async function dvLoadDrivers(){
     <div class="booking ${live?'confirmed':'rejected'}">
       <span class="pill ${live?'pill-green':'pill-red'}">${live?'OPEN TILL '+till:'CLOSED'}</span>
       <div class="b-prod">${_esc(d.name||'-')}</div>
-      <div class="b-meta">${_esc(d.places||'')}</div>
+      <div class="b-meta">${_esc(d.places||'')}${d.has_challan?' • with challan':''}</div>
       <div style="display:flex;gap:8px;margin-top:8px;flex-wrap:wrap">
         ${live?`<a class="btn" style="flex:1;padding:8px;font-size:12px;text-align:center;text-decoration:none" href="https://wa.me/?text=${encodeURIComponent(msg).replace(/'/g,'%27')}" target="_blank" rel="noopener">📲 WhatsApp</a>
         <button class="btn btn-ghost" style="flex:1;padding:8px;font-size:12px" onclick="dvCopy('${_esc(d.code)}')">Copy link</button>`:''}
