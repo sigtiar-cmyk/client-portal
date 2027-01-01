@@ -117,7 +117,7 @@
 const SB_URL = 'https://xyiqlrqymmiiarckywqs.supabase.co';
 const SB_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Inh5aXFscnF5bW1paWFyY2t5d3FzIiwicm9sZSI6ImFub24iLCJpYXQiOjE3Nzg2MDM1OTMsImV4cCI6MjA5NDE3OTU5M30.Vxb1iDn_ecw9w7OA04royIuzXFSjOWD5M3KnHiNRPCo';
 
-const PORTAL_VER = 'v37';
+const PORTAL_VER = 'v38';
 const $ = id => document.getElementById(id);
 function toast(m){ const t=$('toast'); t.textContent=m; t.classList.add('show'); setTimeout(()=>t.classList.remove('show'),2600); }
 
@@ -875,6 +875,73 @@ function _mapUrl(t){
   const m=String(t||'').match(/https:\/\/[^\s"'<>]+/i); if(!m) return '';
   return /^https:\/\/(maps\.app\.goo\.gl\/|goo\.gl\/maps\/|share\.google\/|g\.page\/|maps\.google\.(com|co\.[a-z]{2}|[a-z]{2})\/|(www\.)?google\.(com|co\.[a-z]{2}|[a-z]{2})\/maps)/i.test(m[0]) ? m[0] : '';
 }
+// ---- tag the place he is standing at ----
+function _gpsLink(lat,lng){ return 'https://www.google.com/maps/search/?api=1&query='+lat.toFixed(6)+','+lng.toFixed(6); }
+// Waits a few seconds for a good fix and keeps the best one.
+function _getSpot(){
+  return new Promise((ok,bad)=>{
+    if(!navigator.geolocation){ bad(new Error('This phone cannot give its location')); return; }
+    let best=null, done=false, id=null;
+    const end=err=>{ if(done) return; done=true; clearTimeout(tm); if(id!==null) navigator.geolocation.clearWatch(id);
+      best ? ok(best) : bad(err||new Error('Could not get the location. Turn on GPS and try again.')); };
+    const tm=setTimeout(()=>end(),15000);
+    id=navigator.geolocation.watchPosition(p=>{ const c=p.coords;
+        if(!best || c.accuracy<best.acc) best={lat:c.latitude,lng:c.longitude,acc:Math.round(c.accuracy)};
+        if(best.acc<=20) setTimeout(()=>end(),0); },
+      e=>{ if(e.code===1) end(new Error('Location is blocked. Allow it in the browser settings for this site.')); else if(e.code===2 && !best) end(); },
+      {enableHighAccuracy:true,maximumAge:0,timeout:15000});
+  });
+}
+// Fills a map-link box with the current spot. Returns true when it did.
+async function tagHere(btn,inputId,noteId){
+  const txt=btn.textContent, note=$(noteId); btn.disabled=true; btn.textContent='Finding your location…'; if(note) note.textContent='';
+  let done=false;
+  try{
+    const s=await _getSpot();
+    if(s.acc>150){ if(note) note.textContent='Location is not exact (within '+s.acc+' m). Stand near the door and try again.'; }
+    else { if($(inputId)) $(inputId).value=_gpsLink(s.lat,s.lng); if(note) note.textContent='✓ Tagged, exact within '+s.acc+' m'; done=true; }
+  }catch(e){ if(note) note.textContent=e.message; }
+  btn.disabled=false; btn.textContent=txt; return done;
+}
+// ---- photo: made small on the phone before it is sent ----
+function _shrinkPhoto(file){
+  return new Promise((ok,bad)=>{
+    const url=URL.createObjectURL(file), im=new Image();
+    im.onerror=()=>{ URL.revokeObjectURL(url); bad(new Error('This photo could not be opened')); };
+    im.onload=()=>{ let side=900, q=0.75, out='';
+      for(let i=0;i<6;i++){ const k=Math.min(1,side/Math.max(im.naturalWidth,im.naturalHeight)), c=document.createElement('canvas');
+        c.width=Math.max(1,Math.round(im.naturalWidth*k)); c.height=Math.max(1,Math.round(im.naturalHeight*k));
+        const x=c.getContext('2d'); x.fillStyle='#fff'; x.fillRect(0,0,c.width,c.height); x.drawImage(im,0,0,c.width,c.height);
+        out=c.toDataURL('image/jpeg',q); if(out.length<250000) break; side*=0.8; q-=0.05; }
+      URL.revokeObjectURL(url); ok(out); };
+    im.src=url;
+  });
+}
+const _PHOTO={};          // photo waiting to be sent, per form
+function _photoBox(k){ return `
+  <div style="display:flex;gap:8px;margin:4px 0 6px">
+    <label class="btn btn-ghost" style="flex:1;padding:10px;text-align:center;cursor:pointer;font-size:13px">📷 Take photo<input type="file" accept="image/*" capture="environment" style="display:none" onchange="photoPicked('${k}',this)"/></label>
+    <label class="btn btn-ghost" style="flex:1;padding:10px;text-align:center;cursor:pointer;font-size:13px">From gallery<input type="file" accept="image/*" style="display:none" onchange="photoPicked('${k}',this)"/></label>
+  </div><div id="ph-${k}"></div>`; }
+function _photoShow(k){ const el=$('ph-'+k); if(!el) return;
+  el.innerHTML=_PHOTO[k]?`<div style="display:flex;align-items:center;gap:10px;margin-bottom:10px"><img src="${_PHOTO[k]}" alt="Photo" style="width:84px;height:84px;object-fit:cover;border-radius:10px;border:1px solid var(--border)"/><span style="font-size:12px;color:var(--red);cursor:pointer" onclick="delete _PHOTO['${k}'];_photoShow('${k}')">Remove photo</span></div>`:''; }
+async function photoPicked(k,inp){
+  const f=inp.files && inp.files[0]; inp.value=''; if(!f) return;
+  try{ _PHOTO[k]=await _shrinkPhoto(f); _photoShow(k); if(k.startsWith('c-')||k.startsWith('p-')) await photoSave(k); }catch(e){ toast(e.message); }
+}
+// existing client or place: save straight away. k = 'c-<id>' or 'p-<id>'
+async function photoSave(k){
+  try{ await sbRpc('portal_photo_set',{p_username:CLIENT.u,p_password:CLIENT.p,p_stop:k[0]+':'+k.slice(2),p_photo:_PHOTO[k]});
+    delete _PHOTO[k]; toast('Photo saved'); k[0]==='c'?loadMyRefRequests():dvLoadPick(); }
+  catch(e){ delete _PHOTO[k]; _photoShow(k); toast(e.message); }
+}
+async function photoView(stop){
+  try{ const r=await sbRpc('portal_photo_get',{p_username:CLIENT.u,p_password:CLIENT.p,p_stop:stop});
+    if(!/^data:image\/jpeg;base64,/.test(r||'')){ toast('No photo'); return; }
+    const o=document.createElement('div'); o.style.cssText='position:fixed;inset:0;background:rgba(0,0,0,.88);display:flex;align-items:center;justify-content:center;z-index:999;padding:16px';
+    o.onclick=()=>o.remove(); o.innerHTML='<img alt="Photo" style="max-width:100%;max-height:100%;border-radius:10px" src="'+r+'"/>'; document.body.appendChild(o);
+  }catch(e){ toast(e.message); }
+}
 function _openMapsSearch(nameId,cityId){
   const q=[($(nameId)||{}).value,($(cityId)||{}).value].map(x=>(x||'').trim()).filter(Boolean).join(', ');
   if(!q){ toast('Type the name first'); return; }
@@ -897,13 +964,18 @@ async function showMyClients(){
       <input id="rc-addr" style="width:100%;margin:4px 0 10px" placeholder="Shop no, street, area"/>
       <label style="font-size:12px;color:var(--text3)">What type of client?</label>
       <select id="rc-type" style="width:100%;margin:4px 0 10px"><option value="">Select type</option><option>Xerox</option><option>Printer</option><option>Canvasser</option><option>Other</option></select>
-      <div style="display:flex;justify-content:space-between;align-items:center"><label style="font-size:12px;color:var(--text3)">Google Maps link (optional)</label>
+      <label style="font-size:12px;color:var(--text3)">Location</label>
+      <button class="btn btn-ghost" style="width:100%;margin:4px 0 4px;padding:11px" onclick="tagHere(this,'rc-map','rc-map-note')">📍 I am at his shop now, tag it</button>
+      <div id="rc-map-note" style="font-size:12px;color:var(--green);min-height:16px;margin-bottom:4px"></div>
+      <div style="display:flex;justify-content:space-between;align-items:center"><label style="font-size:12px;color:var(--text3)">or paste a Google Maps link</label>
         <span style="font-size:12px;color:var(--green);cursor:pointer" onclick="_openMapsSearch('rc-name','rc-city')">Find on Google Maps ›</span></div>
-      <input id="rc-map" style="width:100%;margin:4px 0 4px" placeholder="Paste the link here"/>
-      <div style="font-size:11px;color:var(--text3);margin-bottom:10px">In Google Maps open the shop, tap Share, then Copy link. Your delivery man will get exact directions.</div>
+      <input id="rc-map" style="width:100%;margin:4px 0 10px" placeholder="Paste the link here"/>
+      <label style="font-size:12px;color:var(--text3)">Photo of him or the shop (ask him first)</label>
+      ${_photoBox('new')}
       <button class="btn" id="rc-btn" style="width:100%;margin-top:6px" onclick="submitRefClient()">Submit for approval</button>
     </div>
     <div id="rc-list"><div class="empty"><span class="spin" style="border-top-color:var(--green)"></span></div></div>`;
+  _photoShow('new');
   loadMyRefRequests();
 }
 async function loadMyRefRequests(){
@@ -914,18 +986,21 @@ async function loadMyRefRequests(){
   try{ rows = await sbRpc('portal_my_referral_requests',{p_username:CLIENT.u,p_password:CLIENT.p}) || []; }catch(_){}
   const fmt=d=>{ if(!d)return''; const t=new Date(d); return isNaN(t)?d:t.toLocaleDateString('en-IN',{day:'numeric',month:'short'}); };
   let html='';
-  const pins={};
-  try{ (await sbRpc('portal_my_client_pins',{p_username:CLIENT.u,p_password:CLIENT.p})||[]).forEach(x=>{ pins[x.client_id]=x.map_link||''; }); }catch(_){}
+  const pins={}, pics={};
+  try{ (await sbRpc('portal_my_client_pins',{p_username:CLIENT.u,p_password:CLIENT.p})||[]).forEach(x=>{ pins[x.client_id]=x.map_link||''; pics[x.client_id]=x.has_photo; }); }catch(_){}
   // 1) Clients already attached to you
   if(MYCLIENTS.length){
     html += '<div class="group-h">Clients attached to you ('+MYCLIENTS.length+')</div>'
       + MYCLIENTS.map(c=>{ const pin=_mapUrl(pins[c.client_id]); return `
         <div class="booking confirmed"><span class="pill pill-green">ATTACHED ✓</span>
           <div class="b-prod">${c.client_name||'-'}</div>
-          <div class="b-meta">${pin?`<a href="${pin}" target="_blank" rel="noopener" style="color:var(--green)">📍 Map link set</a> • `:'No map link • '}<span style="color:var(--green);cursor:pointer" onclick="rcEditPin('${c.client_id}')">${pin?'Change':'Add map link'}</span></div>
+          <div class="b-meta">${pin?`<a href="${_esc(pin)}" target="_blank" rel="noopener" style="color:var(--green)">📍 Location set</a> • `:'No location • '}${pics[c.client_id]?`<span style="color:var(--green);cursor:pointer" onclick="photoView('c:${c.client_id}')">📷 Photo</span> • `:''}<span style="color:var(--green);cursor:pointer" onclick="rcEditPin('${c.client_id}')">${pin?'Change':'Add location / photo'}</span></div>
           <div id="pin-${c.client_id}" style="display:none;margin-top:8px">
-            <input id="pin-in-${c.client_id}" style="width:100%;margin-bottom:6px" placeholder="Paste Google Maps link" value="${pin}"/>
-            <button class="btn" style="width:100%;padding:9px" onclick="rcSavePin('${c.client_id}')">Save map link</button></div></div>`; }).join('');
+            <button class="btn btn-ghost" style="width:100%;padding:10px" onclick="tagHere(this,'pin-in-${c.client_id}','pin-nt-${c.client_id}').then(ok=>{ if(ok) rcSavePin('${c.client_id}'); })">📍 I am at his shop now, tag it</button>
+            <div id="pin-nt-${c.client_id}" style="font-size:12px;color:var(--green);min-height:16px;margin:3px 0"></div>
+            <input id="pin-in-${c.client_id}" style="width:100%;margin-bottom:6px" placeholder="or paste Google Maps link" value="${_esc(pin)}"/>
+            <button class="btn" style="width:100%;padding:9px;margin-bottom:8px" onclick="rcSavePin('${c.client_id}')">Save map link</button>
+            ${_photoBox('c-'+c.client_id)}</div></div>`; }).join('');
   }
   // 2) Still awaiting your approval
   const pend = rows.filter(r=>r.status==='pending' || r.status==='rejected');
@@ -953,9 +1028,9 @@ async function submitRefClient(){
   if(rawMap && !map){ toast('That is not a Google Maps link'); return; }
   const btn=$('rc-btn'); if(btn){ btn.disabled=true; btn.innerHTML='<span class="spin"></span>'; }
   try{
-    await sbRpc('portal_add_referral_client',{p_username:CLIENT.u,p_password:CLIENT.p,p_name:name,p_phone:phone,p_city:city,p_map_link:map,p_category:$('rc-type').value,p_address:($('rc-addr').value||'').trim()});
+    await sbRpc('portal_add_referral_client',{p_username:CLIENT.u,p_password:CLIENT.p,p_name:name,p_phone:phone,p_city:city,p_map_link:map,p_category:$('rc-type').value,p_address:($('rc-addr').value||'').trim(),p_photo:_PHOTO.new||null});
     toast('Submitted for approval');
-    $('rc-name').value=''; $('rc-phone').value=''; $('rc-city').value=''; $('rc-map').value=''; $('rc-type').value=''; $('rc-addr').value='';
+    $('rc-name').value=''; $('rc-phone').value=''; $('rc-city').value=''; $('rc-map').value=''; $('rc-type').value=''; $('rc-addr').value=''; $('rc-map-note').textContent=''; delete _PHOTO.new; _photoShow('new');
     loadMyRefRequests();
   }catch(e){ toast(e.message); }
   if(btn){ btn.disabled=false; btn.textContent='Submit for approval'; }
@@ -1417,7 +1492,8 @@ let _DRV_TIMER = null;
 
 function _esc(t){ return String(t==null?'':t).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
 function _dirUrl(d){
-  var link=_mapUrl(d.map_link);
+  var link=_mapUrl(d.map_link), at=link.match(/[?&]query=(-?\d+\.\d+)(?:,|%2C)(-?\d+\.\d+)/i);
+  if(at) return 'https://www.google.com/maps/dir/?api=1&destination='+at[1]+','+at[2];
   if(link) return link;
   // no pin: use the address; with no address search the shop name, not just the city
   var q=[d.address || d.name, d.city].filter(Boolean).join(', ');
@@ -1556,11 +1632,15 @@ async function showDelivery(){
       <input id="pl-phone" style="margin:4px 0 8px" placeholder="Phone" inputmode="tel"/>
       <input id="pl-address" style="margin:4px 0 8px" placeholder="Address"/>
       <input id="pl-city" style="margin:4px 0 8px" placeholder="City / area"/>
-      <input id="pl-map" style="margin:4px 0 8px" placeholder="Google Maps link (optional)"/>
+      <button class="btn btn-ghost" style="width:100%;margin:4px 0;padding:11px" onclick="tagHere(this,'pl-map','pl-map-note')">📍 I am there now, tag it</button>
+      <div id="pl-map-note" style="font-size:12px;color:var(--green);min-height:16px"></div>
+      <input id="pl-map" style="margin:4px 0 8px" placeholder="or paste a Google Maps link"/>
+      ${_photoBox('newplace')}
       <button class="btn" id="pl-add" style="width:100%" onclick="plAddPlace()">Add place</button>
       <div id="pl-list" style="margin-top:12px"></div>
     </div>`;
   dvSetTime('60'); dvSetWho(false);
+  _photoShow('newplace');
   dvLoadDrivers();
   await dvLoadPick();
 }
@@ -1720,7 +1800,8 @@ async function plAddPlace(){
   const btn=$('pl-add'); btn.disabled=true; btn.innerHTML='<span class="spin"></span>';
   try{
     const r=await sbRpc('place_add',{p_username:CLIENT.u,p_password:CLIENT.p,p_name:name,p_phone:$('pl-phone').value||'',
-      p_address:$('pl-address').value||'',p_city:$('pl-city').value||'',p_map_link:map});
+      p_address:$('pl-address').value||'',p_city:$('pl-city').value||'',p_map_link:map,p_photo:_PHOTO.newplace||null});
+    delete _PHOTO.newplace; _photoShow('newplace'); $('pl-map-note').textContent='';
     ['pl-name','pl-phone','pl-address','pl-city','pl-map'].forEach(i=>{ if($(i)) $(i).value=''; });
     if(r && r[0] && r[0].id) _DV_SEL.push('p:'+r[0].id);      // new place is ticked for the next trip
     await dvLoadPick(); toast('Place added and ticked');
@@ -1732,7 +1813,8 @@ function plRender(rows){
   el.innerHTML = rows.map(p=>`
     <div style="display:flex;justify-content:space-between;align-items:center;border-top:1px solid var(--border);padding:10px 2px">
       <div><div style="font-weight:700">${_esc(p.name||'-')}</div>
-        <div style="font-size:12px;color:var(--text3)">${_esc([p.city,p.phone].filter(Boolean).join(' • '))}</div></div>
+        <div style="font-size:12px;color:var(--text3)">${_esc([p.city,p.phone].filter(Boolean).join(' • '))}</div>
+        <div style="font-size:12px;margin-top:3px">${p.has_photo?`<span style="color:var(--green);cursor:pointer" onclick="photoView('p:${_esc(p.id)}')">📷 View photo</span> • `:''}<label style="color:var(--green);cursor:pointer">${p.has_photo?'New photo':'📷 Add photo'}<input type="file" accept="image/*" capture="environment" style="display:none" onchange="photoPicked('p-${_esc(p.id)}',this)"/></label></div></div>
       <span style="font-size:12px;color:var(--red);cursor:pointer" onclick="plRemove('${_esc(p.id)}')">Remove</span>
     </div>`).join('');
 }
