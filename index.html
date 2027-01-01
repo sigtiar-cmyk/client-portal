@@ -117,7 +117,7 @@
 const SB_URL = 'https://xyiqlrqymmiiarckywqs.supabase.co';
 const SB_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Inh5aXFscnF5bW1paWFyY2t5d3FzIiwicm9sZSI6ImFub24iLCJpYXQiOjE3Nzg2MDM1OTMsImV4cCI6MjA5NDE3OTU5M30.Vxb1iDn_ecw9w7OA04royIuzXFSjOWD5M3KnHiNRPCo';
 
-const PORTAL_VER = 'v38';
+const PORTAL_VER = 'v39';
 const $ = id => document.getElementById(id);
 function toast(m){ const t=$('toast'); t.textContent=m; t.classList.add('show'); setTimeout(()=>t.classList.remove('show'),2600); }
 
@@ -947,6 +947,7 @@ function _openMapsSearch(nameId,cityId){
   if(!q){ toast('Type the name first'); return; }
   window.open('https://www.google.com/maps/search/?api=1&query='+encodeURIComponent(q),'_blank','noopener');
 }
+const RC_AREAS=['Narayan Peth','Sadashiv Peth','Shaniwar Peth','Budhwar Peth','Kasba Peth','Raviwar Peth','Somwar Peth','Mangalwar Peth','Bhawani Peth','Nana Peth','Ganesh Peth','Guruwar Peth','Shukrawar Peth','Ghorpade Peth','Navi Peth','Rasta Peth','Deccan','Erandwane','Shivajinagar','Kothrud','Karve Nagar','Warje','Swargate','Parvati','Sahakar Nagar','Bibwewadi','Katraj','Dhankawadi','Ambegaon','Kondhwa','Market Yard','Camp','Koregaon Park','Yerawada','Viman Nagar','Kalyani Nagar','Kharadi','Wagholi','Hadapsar','Manjri','Magarpatta','Phursungi','Aundh','Baner','Balewadi','Pashan','Bavdhan','Hinjewadi','Wakad','Pimple Saudagar','Pimpri','Chinchwad','Nigdi','Akurdi','Bhosari','Chakan','Talegaon','Dighi','Vishrantwadi','Lohegaon','Dhayari','Sinhagad Road','Vadgaon','Narhe'];
 async function showMyClients(){
   _activateTab('Clients');
   const box=$('app').querySelector('.content');
@@ -960,6 +961,8 @@ async function showMyClients(){
       <input id="rc-phone" style="width:100%;margin:4px 0 10px" placeholder="Mobile number" inputmode="tel"/>
       <label style="font-size:12px;color:var(--text3)">City (optional)</label>
       <input id="rc-city" style="width:100%;margin:4px 0 10px" placeholder="City"/>
+      <label style="font-size:12px;color:var(--text3)">Area</label>
+      <input id="rc-area" list="rc-areas" style="width:100%;margin:4px 0 10px" placeholder="Like Narayan Peth, Hadapsar"/><datalist id="rc-areas">${RC_AREAS.map(a=>`<option value="${a}">`).join('')}</datalist>
       <label style="font-size:12px;color:var(--text3)">Address</label>
       <input id="rc-addr" style="width:100%;margin:4px 0 10px" placeholder="Shop no, street, area"/>
       <label style="font-size:12px;color:var(--text3)">What type of client?</label>
@@ -1024,13 +1027,20 @@ async function submitRefClient(){
   const name=($('rc-name').value||'').trim();
   if(!name){ toast('Enter the client name'); return; }
   const phone=($('rc-phone').value||'').trim(), city=($('rc-city').value||'').trim();
+  const area=($('rc-area').value||'').trim();
+  if(!area){ toast('Enter the area'); $('rc-area').focus(); return; }
   const rawMap=($('rc-map').value||'').trim(), map=_mapUrl(rawMap);
   if(rawMap && !map){ toast('That is not a Google Maps link'); return; }
   const btn=$('rc-btn'); if(btn){ btn.disabled=true; btn.innerHTML='<span class="spin"></span>'; }
   try{
-    await sbRpc('portal_add_referral_client',{p_username:CLIENT.u,p_password:CLIENT.p,p_name:name,p_phone:phone,p_city:city,p_map_link:map,p_category:$('rc-type').value,p_address:($('rc-addr').value||'').trim(),p_photo:_PHOTO.new||null});
+    const body={p_username:CLIENT.u,p_password:CLIENT.p,p_name:name,p_phone:phone,p_city:city,p_map_link:map,p_category:$('rc-type').value,p_address:($('rc-addr').value||'').trim(),p_photo:_PHOTO.new||null};
+    try{ await sbRpc('portal_add_client_area',{...body,p_area:area}); }
+    catch(e){ // database not updated yet: keep the area in the address
+      if(!/failed \(404\)/.test(e.message)) throw e;
+      if(!body.p_address.toLowerCase().includes(area.toLowerCase())) body.p_address=[body.p_address,area].filter(Boolean).join(', ');
+      await sbRpc('portal_add_referral_client',body); }
     toast('Submitted for approval');
-    $('rc-name').value=''; $('rc-phone').value=''; $('rc-city').value=''; $('rc-map').value=''; $('rc-type').value=''; $('rc-addr').value=''; $('rc-map-note').textContent=''; delete _PHOTO.new; _photoShow('new');
+    $('rc-name').value=''; $('rc-phone').value=''; $('rc-city').value=''; $('rc-map').value=''; $('rc-type').value=''; $('rc-addr').value=''; $('rc-area').value=''; $('rc-map-note').textContent=''; delete _PHOTO.new; _photoShow('new');
     loadMyRefRequests();
   }catch(e){ toast(e.message); }
   if(btn){ btn.disabled=false; btn.textContent='Submit for approval'; }
