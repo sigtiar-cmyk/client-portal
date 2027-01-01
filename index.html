@@ -117,7 +117,7 @@
 const SB_URL = 'https://xyiqlrqymmiiarckywqs.supabase.co';
 const SB_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Inh5aXFscnF5bW1paWFyY2t5d3FzIiwicm9sZSI6ImFub24iLCJpYXQiOjE3Nzg2MDM1OTMsImV4cCI6MjA5NDE3OTU5M30.Vxb1iDn_ecw9w7OA04royIuzXFSjOWD5M3KnHiNRPCo';
 
-const PORTAL_VER = 'v36';
+const PORTAL_VER = 'v37';
 const $ = id => document.getElementById(id);
 function toast(m){ const t=$('toast'); t.textContent=m; t.classList.add('show'); setTimeout(()=>t.classList.remove('show'),2600); }
 
@@ -973,9 +973,9 @@ async function showDistribute(){
       <div style="font-weight:700;margin-bottom:4px">Log a distribution</div>
       <div style="font-size:12px;color:var(--text3);margin-bottom:12px">Record material you passed on to one of your clients. We review it before it counts toward commission.</div>
       <label style="font-size:12px;color:var(--text3)">Client</label>
-      <select id="ds-client" style="width:100%;margin:4px 0 10px">${clientOpts||'<option value="">No clients linked</option>'}</select>
+      <select id="ds-client" style="width:100%;margin:4px 0 10px" onchange="dsSortProducts()">${clientOpts||'<option value="">No clients linked</option>'}</select>
       <label style="font-size:12px;color:var(--text3)">Product</label>
-      <select id="ds-prod" style="width:100%;margin:4px 0 10px">${prodOpts||'<option value="">No products</option>'}</select>
+      <select id="ds-prod" style="width:100%;margin:4px 0 10px" onchange="this.dataset.picked='1'">${prodOpts||'<option value="">No products</option>'}</select>
       <div style="display:flex;gap:8px">
         <div style="flex:1"><label style="font-size:12px;color:var(--text3)">Qty</label><input id="ds-qty" type="number" min="0" style="width:100%;margin-top:4px"/></div>
         <div style="flex:1"><label style="font-size:12px;color:var(--text3)">Unit</label><select id="ds-unit" style="width:100%;margin-top:4px"><option value="bundles">Bundles</option><option value="packets">Packets</option><option value="sheets">Sheets</option><option value="kg">KG</option></select></div>
@@ -996,9 +996,31 @@ async function showDistribute(){
 
     <div class="group-h" style="margin-top:18px">Your logged distributions</div>
     <div id="ds-history"><div class="empty"><span class="spin" style="border-top-color:var(--green)"></span></div></div>`;
+  dsSortProducts();
   _drSetPeriod('day');
   loadDistHistory();
   loadMechDues();
+}
+// Items to show first for a client: used before for him, then usual for similar clients.
+let _SUG={};
+async function _suggest(key){
+  if(!_SUG[key]){ try{ _SUG[key]=await sbRpc('portal_item_suggest',{p_username:CLIENT.u,p_password:CLIENT.p,p_stop:key})||[]; }catch(_){ return []; } }
+  return _SUG[key];
+}
+const _SUG_LABEL={1:'Used before for this client',2:'Usual for similar clients',3:'Items you use most'};
+async function dsSortProducts(){
+  const cs=$('ds-client'), ps=$('ds-prod'); if(!cs || !ps || !cs.value) return;
+  const cid=cs.value, sug=await _suggest('c:'+cid);
+  if(!$('ds-prod') || $('ds-client').value!==cid) return;       // moved on while loading
+  const keep=ps.dataset.picked ? ps.value : '', seen={};
+  const opt=p=>`<option value="${_esc(p.product_id)}">${_esc(p.product_name||'-')}</option>`;
+  let html='';
+  [1,2,3].forEach(gr=>{ const list=sug.filter(x=>x.grp===gr).map(x=>MYPRODUCTS.find(p=>p.product_name===x.product_name && !seen[p.product_id])).filter(Boolean);
+    list.forEach(p=>{ seen[p.product_id]=1; });
+    if(list.length) html+=`<optgroup label="${_SUG_LABEL[gr]}">${list.map(opt).join('')}</optgroup>`; });
+  const rest=MYPRODUCTS.filter(p=>!seen[p.product_id]).map(opt).join('');
+  ps.innerHTML = (html ? html+`<optgroup label="All other products">${rest}</optgroup>` : rest) || '<option value="">No products</option>';
+  if(keep) ps.value=keep;
 }
 let _drRows=[], _drFrom='', _drTo='';
 function _drIso(d){ return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0'); }
@@ -1129,6 +1151,7 @@ async function submitDistribution(){
   const btn=$('ds-btn'); btn.disabled=true; btn.innerHTML='<span class="spin"></span>';
   try{
     const res = await sbRpc('portal_log_distribution',{p_username:CLIENT.u,p_password:CLIENT.p,p_end_client:cid,p_product:pid,p_qty:qty,p_qty_type:unit});
+    delete _SUG['c:'+$('ds-client').value]; dsSortProducts();
     const status = (typeof res==='string') ? res : (Array.isArray(res)?res[0]:'');
     toast(status==='Delivered' ? 'Done — sold from your stock' : 'You\'re short of stock — sent to us for review');
     $('ds-qty').value='';
@@ -1498,7 +1521,7 @@ let _DV_ALL=[], _DV_SEL=[], _DV_MIN='60', _DV_OWN=false, _DV_SALES=[], _DV_ITEMS
 async function showDelivery(){
   $('app').innerHTML = _topbarHtml() + _tabsHtml() + '<div class="content"></div>';
   _activateTab('Delivery');
-  _DV_SEL=[]; _DV_MIN='60'; _DV_OWN=false; _DV_ITEMS={};
+  _DV_SEL=[]; _DV_MIN='60'; _DV_OWN=false; _DV_ITEMS={}; _DV_DRAFT={};
   const card='background:var(--surface2);border:1px solid var(--border);border-radius:12px;padding:14px;margin-bottom:14px';
   const lb='font-size:12px;color:var(--text3)';
   $('app').querySelector('.content').innerHTML = `
@@ -1580,29 +1603,50 @@ function _dvItemsFor(key){
     .map(x=>({n:x.product_name,q:String(parseFloat(x.qty)||x.qty),u:x.qty_type,on:!!x.is_today,old:!x.is_today}));
   return _DV_ITEMS[key];
 }
+let _DV_DRAFT={};      // what is typed but not yet added, kept when the boxes redraw
+function _dvKeepDrafts(){
+  document.querySelectorAll('#dv-items [data-k]').forEach(b=>{ const i=b.dataset.i;
+    _DV_DRAFT[b.dataset.k]={n:$('di-n-'+i).value,q:$('di-q-'+i).value,u:$('di-u-'+i).value}; });
+}
 function dvItemsRender(){
   const el=$('dv-items'); if(!el) return;
+  const act=document.activeElement, actId=act && el.contains(act) ? act.id : '';
+  _dvKeepDrafts();
   if(!_DV_OWN || !_DV_SEL.length){ el.innerHTML=''; return; }
-  el.innerHTML = '<datalist id="dv-prods">'+MYPRODUCTS.map(p=>'<option value="'+_esc(p.product_name)+'">').join('')+'</datalist>'
-    + _DV_SEL.map((key,i)=>{ const pl=_DV_ALL.find(x=>x.key===key)||{}, its=_dvItemsFor(key);
-      return `<div style="border:1px solid var(--border);border-radius:10px;padding:10px 12px;margin-bottom:10px">
+  const units=[['bundles','Bundles'],['packets','Packets'],['sheets','Sheets'],['kg','KG']];
+  el.innerHTML = _DV_SEL.map((key,i)=>{ const pl=_DV_ALL.find(x=>x.key===key)||{}, its=_dvItemsFor(key), dr=_DV_DRAFT[key]||{};
+      const all=_SUG[key]||[], chips=all.filter(x=>!its.some(y=>y.on && y.n===x.product_name)).slice(0,8);
+      const names=all.map(x=>x.product_name).concat(MYPRODUCTS.map(p=>p.product_name)).filter((n,j,arr)=>n && arr.indexOf(n)===j);
+      return `<div data-k="${_esc(key)}" data-i="${i}" style="border:1px solid var(--border);border-radius:10px;padding:10px 12px;margin-bottom:10px">
         <div style="font-weight:700;font-size:13px;margin-bottom:4px">📄 Challan for ${_esc(pl.name||'')}</div>
         ${its.length?'':'<div style="font-size:12px;color:var(--text3);margin-bottom:6px">No sale logged today or yesterday. Add the items below.</div>'}
         ${its.map((x,j)=>`<label style="display:flex;align-items:center;gap:10px;padding:6px 0;cursor:pointer">
           <input type="checkbox" style="width:18px;height:18px;flex:0 0 auto" ${x.on?'checked':''} onchange="_DV_ITEMS[_DV_SEL[${i}]][${j}].on=this.checked"/>
           <span style="flex:1;font-size:13px">${_esc(x.n)}${x.old?' <span style="color:var(--text3);font-size:11px">yesterday</span>':''}</span><b style="font-size:13px;white-space:nowrap">${_esc(x.q)} ${_esc(_unit(x.u))}</b></label>`).join('')}
-        <input id="di-n-${i}" list="dv-prods" placeholder="Add an item" style="margin:6px 0"/>
+        ${[1,2,3].map(gr=>{ const cs=chips.filter(c=>c.grp===gr); return cs.length?`<div style="font-size:12px;color:var(--text3);margin:8px 0 5px">${_SUG_LABEL[gr]}</div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap">${cs.map(c=>`<span class="tab" style="white-space:normal;padding:7px 12px;font-size:12px" data-n="${_esc(c.product_name)}" data-u="${_esc(c.unit||'')}" onclick="dvPickItem(${i},this)">${_esc(c.product_name)}</span>`).join('')}</div>`:''; }).join('')}
+        <input id="di-n-${i}" list="dv-prods-${i}" placeholder="Search or type an item" style="margin:8px 0 6px" value="${_esc(dr.n||'')}"/>
+        <datalist id="dv-prods-${i}">${names.map(n=>`<option value="${_esc(n)}">`).join('')}</datalist>
         <div style="display:flex;gap:6px">
-          <input id="di-q-${i}" type="number" min="0" step="any" placeholder="Qty" style="flex:1;min-width:0"/>
-          <select id="di-u-${i}" style="flex:1;min-width:0"><option value="bundles">Bundles</option><option value="packets">Packets</option><option value="sheets">Sheets</option><option value="kg">KG</option></select>
+          <input id="di-q-${i}" type="number" min="0" step="any" placeholder="Qty" style="flex:1;min-width:0" value="${_esc(dr.q||'')}" onkeydown="if(event.key==='Enter')dvItemAdd(${i})"/>
+          <select id="di-u-${i}" style="flex:1;min-width:0">${units.map(u=>`<option value="${u[0]}"${dr.u===u[0]?' selected':''}>${u[1]}</option>`).join('')}</select>
           <button class="btn btn-ghost" style="padding:8px 14px" onclick="dvItemAdd(${i})">Add</button>
         </div></div>`; }).join('');
+  if(actId && $(actId)) $(actId).focus();
+  _DV_SEL.filter(k=>!_SUG[k]).forEach(k=>_suggest(k).then(r=>{ if(r.length) dvItemsRender(); }));
+}
+function dvPickItem(i,chip){
+  $('di-n-'+i).value=chip.dataset.n;
+  if([...$('di-u-'+i).options].some(o=>o.value===chip.dataset.u)) $('di-u-'+i).value=chip.dataset.u;
+  $('di-q-'+i).focus();
 }
 function dvItemAdd(i){
   const n=($('di-n-'+i).value||'').trim(), q=parseFloat($('di-q-'+i).value);
   if(!n){ toast('Enter the item'); return false; }
   if(!(q>0)){ toast('Enter the quantity'); return false; }
-  _dvItemsFor(_DV_SEL[i]).push({n,q:String(q),u:$('di-u-'+i).value,on:true}); dvItemsRender(); return true;
+  _dvItemsFor(_DV_SEL[i]).push({n,q:String(q),u:$('di-u-'+i).value,on:true});
+  $('di-n-'+i).value=''; $('di-q-'+i).value='';
+  dvItemsRender(); return true;
 }
 function dvSetTime(m){
   _DV_MIN=m;
@@ -1633,7 +1677,7 @@ async function dvSend(){
   const btn=$('dv-add'); btn.disabled=true; btn.innerHTML='<span class="spin"></span>';
   try{
     await sbRpc('driver_add',{p_username:CLIENT.u,p_password:CLIENT.p,p_name:name,p_stops:_DV_SEL,p_minutes:mins,p_items:items});
-    _DV_SEL=[]; _DV_ITEMS={}; if($('dv-find')) $('dv-find').value=''; dvPickRender();
+    _DV_SEL=[]; _DV_ITEMS={}; _SUG={}; if($('dv-find')) $('dv-find').value=''; dvPickRender();
     await dvLoadDrivers();
     toast('Link ready. Send it to him now.');
     const l=$('dv-drivers'); if(l) l.scrollIntoView({behavior:'smooth',block:'center'});
