@@ -117,7 +117,7 @@
 const SB_URL = 'https://xyiqlrqymmiiarckywqs.supabase.co';
 const SB_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Inh5aXFscnF5bW1paWFyY2t5d3FzIiwicm9sZSI6ImFub24iLCJpYXQiOjE3Nzg2MDM1OTMsImV4cCI6MjA5NDE3OTU5M30.Vxb1iDn_ecw9w7OA04royIuzXFSjOWD5M3KnHiNRPCo';
 
-const PORTAL_VER = 'v43';
+const PORTAL_VER = 'v45';
 const $ = id => document.getElementById(id);
 function toast(m){ const t=$('toast'); t.textContent=m; t.classList.add('show'); setTimeout(()=>t.classList.remove('show'),2600); }
 
@@ -199,6 +199,7 @@ async function loadDistData(){
 }
 function logout(){
   if(CLIENT && /^knt_/.test(CLIENT.p||'')) sbRpc('portal_end',{p_token:CLIENT.p}).catch(()=>{});
+  try{ Object.keys(localStorage).filter(k=>k.startsWith('vf_')).forEach(k=>localStorage.removeItem(k)); }catch(_){}
   _DS={cid:'',items:[],ref:''}; _SUG={}; _DS_ST=null;
   CLIENT=null; STOCK=[]; COMMISSION=null; WA_NUMBER=''; MYCLIENTS=[]; MYPRODUCTS=[];
   const b=$('wa-fab'); if(b) b.remove();
@@ -343,6 +344,7 @@ function _topbarHtml(){
 function _tabsHtml(){
   return `<div class="tabs">
       <div class="tab" onclick="renderHome()">🏠 Home</div>
+      <div class="tab" onclick="showVisits()">📍 Visits</div>
       <div class="tab" onclick="showMaterial()">📦 Material</div>
       <div class="tab" onclick="showQuote()">📝 Quote</div>
       <div class="tab" onclick="showProducts()">🏷️ My Products</div>
@@ -974,6 +976,10 @@ async function showMyClients(){
     <div style="background:var(--surface2);border:1px solid var(--border);border-radius:12px;padding:14px;margin-bottom:14px">
       <div style="font-weight:700;margin-bottom:4px">Add a client you referred</div>
       <div style="font-size:12px;color:var(--text3);margin-bottom:12px">We'll review and tag them to you, so your commission is tracked.</div>
+      <label style="font-size:12px;color:var(--text3)">Fill by photo or GST number</label>
+      <div style="margin:4px 0 12px">${_sfHtml('rc-sf',{g:'rc-gst',btn:'btn btn-ghost',fs:13,areas:RC_AREAS,typed:true,auth:()=>({u:CLIENT.u,p:CLIENT.p}),f:{name:'rc-name',phone:'rc-phone',address:'rc-addr',area:'rc-area',city:'rc-city',type:'rc-type'},
+        set:(k,v)=>{ const e=$(_SF['rc-sf'].f[k]); if(k==='type' && ![...e.options].some(o=>o.value===v || o.text===v)) return false; e.value=v; },
+        onPhoto:async f=>{ if(!_PHOTO.new) try{ _PHOTO.new=await _shrinkPhoto(f); _photoShow('new'); }catch(_){} }})}</div>
       <label style="font-size:12px;color:var(--text3)">Client name</label>
       <input id="rc-name" style="width:100%;margin:4px 0 10px" placeholder="Business / person name"/>
       <label style="font-size:12px;color:var(--text3)">Phone</label>
@@ -1050,16 +1056,18 @@ async function submitRefClient(){
   if(!area){ toast('Enter the area'); $('rc-area').focus(); return; }
   const rawMap=($('rc-map').value||'').trim(), map=_mapUrl(rawMap);
   if(rawMap && !map){ toast('That is not a Google Maps link'); return; }
+  const gst=_sfG('rc-sf'); if(gst && !sfGstOk(gst)){ toast('The GST number is not correct. Correct it or clear it.'); return; }
   const btn=$('rc-btn'); if(btn){ btn.disabled=true; btn.innerHTML='<span class="spin"></span>'; }
   try{
     const body={p_username:CLIENT.u,p_password:CLIENT.p,p_name:name,p_phone:phone,p_city:city,p_map_link:map,p_category:$('rc-type').value,p_address:($('rc-addr').value||'').trim(),p_photo:_PHOTO.new||null};
-    try{ await sbRpc('portal_add_client_area',{...body,p_area:area}); }
+    try{ if(gst) try{ await sbRpc('portal_add_client_gst',{...body,p_area:area,p_gstin:gst}); }catch(e){ if(!/failed \(404\)/.test(e.message)) throw e; await sbRpc('portal_add_client_area',{...body,p_area:area}); }
+      else await sbRpc('portal_add_client_area',{...body,p_area:area}); }
     catch(e){ // database not updated yet: keep the area in the address
       if(!/failed \(404\)/.test(e.message)) throw e;
       if(!body.p_address.toLowerCase().includes(area.toLowerCase())) body.p_address=[body.p_address,area].filter(Boolean).join(', ');
       await sbRpc('portal_add_referral_client',body); }
     toast('Submitted for approval');
-    $('rc-name').value=''; $('rc-phone').value=''; $('rc-city').value=''; $('rc-map').value=''; $('rc-type').value=''; $('rc-addr').value=''; $('rc-area').value=''; $('rc-map-note').textContent=''; delete _PHOTO.new; _photoShow('new');
+    $('rc-name').value=''; $('rc-phone').value=''; $('rc-city').value=''; $('rc-map').value=''; $('rc-type').value=''; $('rc-addr').value=''; $('rc-area').value=''; $('rc-map-note').textContent=''; delete _PHOTO.new; _photoShow('new'); $('rc-gst').value=''; _sfReset('rc-sf');
     loadMyRefRequests();
   }catch(e){ toast(e.message); }
   if(btn){ btn.disabled=false; btn.textContent='Submit for approval'; }
@@ -1944,6 +1952,203 @@ async function plRemove(id){
 }
 
 /* boot: driver link / driver session first, else normal client flow */
+// ══ VISIT PAGE for the phone: same page in the main app and in the client portal ═══════
+// White page, big letters and big buttons, so it can be read in sunlight and filled with one thumb.
+const VF_CSS = `.vf{position:fixed;inset:0;z-index:99990;background:#f3f5f4;color:#111;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;display:flex;flex-direction:column;align-items:center;font-size:17px;line-height:1.35;text-align:left}
+.vf *{box-sizing:border-box}.vf>div{width:100%;max-width:620px}.vf-top{display:flex;align-items:center;gap:10px;background:#166534;color:#fff;padding:10px 12px;min-height:64px}.vf-top b{display:block;font-size:19px;line-height:1.2;overflow-wrap:anywhere}.vf-top span{font-size:14px;opacity:.92}
+.vf-top button,.vf-top a{flex:0 0 auto;min-width:48px;height:48px;border:0;border-radius:12px;background:rgba(255,255,255,.17);color:#fff;font-size:20px;font-weight:700;cursor:pointer;display:flex;align-items:center;justify-content:center;text-decoration:none;padding:0 12px}
+.vf-body{flex:1;overflow-y:auto;-webkit-overflow-scrolling:touch;padding:14px 12px 28px;min-height:0}.vf-card{background:#fff;border:1px solid #cfd6d1;border-radius:16px;padding:14px;margin-bottom:12px}.vf-card.on{border:2px solid #166534}.vf-h{font-size:18px;font-weight:800;margin:6px 2px 10px}.vf-q{font-weight:700;margin:16px 0 7px;font-size:16px;color:#111}.vf-q:first-child{margin-top:0}
+.vf input,.vf textarea{width:100%;min-height:54px;border:2px solid #9aa59e;border-radius:12px;background:#fff;color:#111;font-size:18px;padding:10px 14px;font-family:inherit;outline:none;-webkit-appearance:none;appearance:none;margin:0}.vf input::placeholder,.vf textarea::placeholder{color:#6b756f}.vf input:focus,.vf textarea:focus{border-color:#166534}.vf .bad{border-color:#dc2626!important;background:#fef2f2!important}
+.vf-chips{display:flex;flex-wrap:wrap;gap:8px;margin-top:9px}.vf-chip{min-height:46px;padding:9px 15px;border-radius:24px;border:1.5px solid #8b968f;background:#fff;color:#111;font-size:16px;font-weight:600;cursor:pointer;font-family:inherit;max-width:100%;overflow-wrap:anywhere}.vf-chip.on{background:#166534;border-color:#166534;color:#fff}
+.vf-qty{display:flex;gap:8px}.vf-qty button{flex:0 0 62px;height:60px;border:0;border-radius:14px;background:#dfe7e1;color:#111;font-size:30px;font-weight:700;cursor:pointer}.vf-qty input{text-align:center;font-size:27px;font-weight:800;height:60px}.vf-seg{display:grid;grid-template-columns:repeat(4,1fr);margin-top:9px;border:1.5px solid #8b968f;border-radius:12px;overflow:hidden}.vf-seg button{min-height:50px;border:0;background:#fff;color:#111;font-size:15.5px;font-weight:700;cursor:pointer;border-right:1px solid #cfd6d1;font-family:inherit;padding:0 2px}.vf-seg button:last-child{border-right:0}.vf-seg button.on{background:#166534;color:#fff}
+.vf-btn{width:100%;min-height:54px;border-radius:14px;border:2px solid #166534;background:#fff;color:#166534;font-size:17px;font-weight:800;cursor:pointer;font-family:inherit;padding:8px 12px}.vf-foot{background:#fff;border-top:1px solid #cfd6d1;padding:10px 12px calc(10px + env(safe-area-inset-bottom))}.vf-save{width:100%;min-height:60px;border:0;border-radius:16px;background:#166534;color:#fff;font-size:20px;font-weight:800;cursor:pointer;font-family:inherit}.vf-save:disabled{background:#7d8b82}.vf-err{color:#b91c1c;font-weight:700;font-size:16px;margin-bottom:8px;display:none}
+.vf-sm{min-height:44px;padding:6px 14px;border-radius:10px;border:1.5px solid #8b968f;background:#fff;color:#111;font-size:15px;font-weight:700;cursor:pointer;font-family:inherit}.vf-g{color:#47524b;font-size:15px}.vf-row{display:flex;align-items:center;gap:12px;width:100%;text-align:left;background:#fff;border:1px solid #cfd6d1;border-radius:14px;padding:13px 14px;margin-bottom:9px;min-height:72px;cursor:pointer;color:#111;font-family:inherit;font-size:16px}.vf-row b{display:block;font-size:18px;overflow-wrap:anywhere}.vf-tag{font-size:14px;font-weight:800;color:#166534;white-space:nowrap}.vf-toast{position:fixed;left:50%;bottom:96px;transform:translateX(-50%);z-index:99995;background:#111;color:#fff;border-radius:12px;padding:13px 20px;font-size:17px;font-weight:700;text-align:center;max-width:88vw}`;
+const _vfE = t => String(t==null?'':t).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const _vfI = id => document.getElementById(id), _vfN = n => (+n||0).toLocaleString('en-IN', { maximumFractionDigits:3 }), _vfU = { Boxes:'boxes', Reams:'reams', Kg:'kg', Bundles:'bundles' };
+const _vfDay = (n, from) => { const d = from ? new Date(from+'T12:00:00') : new Date(); d.setDate(d.getDate()+(n||0)); return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0'); };
+const _vfD = d => d ? new Date(d+'T12:00:00').toLocaleDateString('en-GB', { day:'numeric', month:'short', year:'numeric' }) : '';
+function _vfId() { if(window.crypto && crypto.randomUUID) return crypto.randomUUID(); return 'xxxxxxxx-xxxx-4xxx-8xxx-xxxxxxxxxxxx'.replace(/x/g, () => (Math.random()*16|0).toString(16)); }
+function _vfToast(t) { const d = document.createElement('div'); d.className = 'vf-toast'; d.textContent = t; document.body.appendChild(d); setTimeout(() => d.remove(), 2600); }
+// pages on top of each other; the phone's own Back button closes the top one
+let _vfStack = [];
+function _vfOpen(id, html) {
+  if(!_vfI('vf-css')) { const s = document.createElement('style'); s.id = 'vf-css'; s.textContent = VF_CSS; document.head.appendChild(s); }
+  const old = _vfI(id); if(old) { old.innerHTML = html; return old; }
+  const d = document.createElement('div'); d.className = 'vf'; d.id = id; d.setAttribute('role','dialog'); d.innerHTML = html; document.body.appendChild(d); document.body.style.overflow = 'hidden'; _vfStack.push(id); try { history.pushState({ vf:id }, ''); } catch(_) {} return d;
+}
+function _vfPop() { const id = _vfStack.pop(), d = id && _vfI(id); if(d) d.remove(); if(!_vfStack.length) document.body.style.overflow = ''; if(id === 'vf-form') _VF = null; }
+function vfBack() { if(history.state && history.state.vf) history.back(); else _vfPop(); }
+window.addEventListener('popstate', () => { if(_vfStack.length) _vfPop(); });
+// waits a few seconds for a good spot and keeps the best one
+function _vfSpot() {
+  return new Promise((ok, bad) => { if(!navigator.geolocation) return bad(new Error('This phone cannot give its location'));
+    let best = null, id = null, done = false; const end = e => { if(done) return; done = true; clearTimeout(tm); if(id !== null) navigator.geolocation.clearWatch(id); best ? ok(best) : bad(e || new Error('Could not get the location. Turn on GPS and try again.')); };
+    const tm = setTimeout(() => end(), 15000);
+    id = navigator.geolocation.watchPosition(x => { const c = x.coords; if(!best || c.accuracy < best.acc) best = { lat:c.latitude, lng:c.longitude, acc:Math.round(c.accuracy) }; if(best.acc <= 20) setTimeout(() => end(), 0); },
+      e => { if(e.code === 1) end(new Error('Location is blocked. Allow it in the browser settings for this site.')); else if(e.code === 2 && !best) end(); }, { enableHighAccuracy:true, maximumAge:0, timeout:15000 }); });
+}
+
+// ── the list: whom to visit ──
+let _VL = null;
+function vlOpen(cfg) { _VL = Object.assign({ f:'all', q:'', here:null }, cfg); _vfOpen('vf-list', `<div class="vf-top"><button onclick="vfBack()" aria-label="Back">←</button><div style="flex:1;min-width:0"><b>Visits</b><span>Tap the shop you are visiting</span></div></div>
+  <div style="padding:12px 12px 0"><input id="vl-q" type="search" placeholder="Search shop, area or phone" oninput="_VL.q=this.value;vlDraw()" autocomplete="off"/><div class="vf-chips" id="vl-f" style="margin:10px 0 12px"></div></div><div class="vf-body" id="vl-b" style="padding-top:0"></div>
+  <div class="vf-foot"><button class="vf-save" onclick="_VL.newShop()">+ New shop</button></div>`); vlDraw(); }
+function _vlKm(a, b) { const r = Math.PI/180, x = (b[1]-a[1])*r*Math.cos((a[0]+b[0])/2*r), y = (b[0]-a[0])*r; return Math.hypot(x, y)*6371; }
+function vlDraw() {
+  const V = _VL, b = _vfI('vl-b'); if(!V || !b) return; if(!V.shops) { b.innerHTML = '<div class="vf-g" style="padding:30px 8px;text-align:center">Loading...</div>'; return; }
+  const t = _vfDay(), due = s => s.next && s.next <= t, n = f => V.shops.filter(f).length, F = [['all','All '+V.shops.length],['near','📍 Near me'],['due','Go today '+n(due)],['never','Not visited '+n(s => !s.last)]];
+  _vfI('vl-f').innerHTML = F.map(([k, l]) => `<button class="vf-chip${V.f === k ? ' on' : ''}" onclick="vlF('${k}')">${l}</button>`).join('');
+  const w = V.q.toLowerCase().split(/\s+/).filter(Boolean); let L = V.shops.filter(s => w.every(x => (s.name+' '+(s.area||'')+' '+(s.phone||'')+' '+(s.type||'')).toLowerCase().includes(x)) && (V.f !== 'due' || due(s)) && (V.f !== 'never' || !s.last));
+  if(V.f === 'near') { if(!V.here) { b.innerHTML = `<div class="vf-g" style="padding:30px 8px;text-align:center">${_vfE(V.msg||'Finding your location...')}</div>`; return; } L = L.filter(s => s.pos).map(s => ({ s, d:_vlKm(V.here, s.pos) })).sort((x, y) => x.d-y.d).map(x => Object.assign({}, x.s, { d:x.d })); }
+  b.innerHTML = L.slice(0, 80).map(s => `<button class="vf-row" onclick="_VL.pick('${_vfE(s.key)}')"><div style="flex:1;min-width:0"><b>${_vfE(s.name)}</b><span class="vf-g">${_vfE([s.area, s.type].filter(Boolean).join(', '))}${s.area || s.type ? '<br>' : ''}${s.last ? 'Last visit '+_vfD(s.last) : 'Not visited yet'}${s.next ? `, <span style="${due(s) ? 'color:#b91c1c;font-weight:800' : ''}">go ${_vfD(s.next)}</span>` : ''}</span></div>${s.d != null ? `<span class="vf-tag">${s.d < 1 ? Math.max(10, Math.round(s.d*100)*10)+' m' : s.d.toFixed(1)+' km'}</span>` : '<span class="vf-tag" style="font-size:22px">›</span>'}</button>`).join('')
+    + (L.length > 80 ? `<div class="vf-g" style="padding:8px">${L.length-80} more. Search by name or area.</div>` : '') + (V.f === 'near' && V.shops.some(s => !s.pos) ? `<div class="vf-g" style="padding:8px">${n(s => !s.pos)} without an exact location are not shown here.</div>` : '') || `<div class="vf-g" style="padding:30px 8px;text-align:center">${V.shops.length ? 'No shop found.' : 'No shop yet.'} Press “New shop” to add one.</div>`;
+}
+async function vlF(k) { const V = _VL; V.f = k; V.msg = ''; if(k === 'near') { V.here = null; vlDraw(); try { const s = await _vfSpot(); V.here = [s.lat, s.lng]; } catch(e) { V.msg = e.message; } } vlDraw(); }
+
+// ── the form ──
+// cfg: key, isNew, title, sub, tel, dir, last, past, sug{paper,brand,from,offer}, me, areas, store, save(data), del(id)
+let _VF = null;
+const VF_F = [['paper','Which paper?','Type the paper'],['brand','Which brand is he using now?','Type the brand'],['qty'],['from','Who does he buy from?','Type the name'],['offer','What can we offer him?','Type our product']];
+const _vfBlank = () => ({ paper:'', brand:'', qty:'', unit:(_VF && _VF.rows.length && _VF.rows[_VF.rows.length-1].unit) || 'Boxes', from:'', offer:'' });
+function _vfKey(c) { return 'vf_'+(c.store||'')+'_'+(c.key||'new'); }
+function vfOpen(cfg) {
+  let d = null; try { d = JSON.parse(localStorage.getItem(_vfKey(cfg))||'null'); } catch(_) {} if(d && Date.now()-d.t > 864e5) d = null;
+  const last = (cfg.last && cfg.last.usage || []).map(u => Object.assign({}, u));
+  _VF = { cfg, rows:last, open:-1, date:_vfDay(), next:'', note:'', ref:_vfId(), sref:_vfId(), shop:{ name:'', phone:'', area:'', type:'Xerox', map:'', gst:'', address:'' }, filled:last.length ? cfg.last.visit_date : '' };
+  if(d) { ['rows','date','next','note','ref','sref','shop'].forEach(k => { if(d[k] != null) _VF[k] = d[k]; }); _VF.filled = ''; if(_VF.date > _vfDay()) _VF.date = _vfDay(); _vfToast('Your unfinished note is back'); }
+  if(!_VF.rows.length) { _VF.rows = [_vfBlank()]; } if(!_VF.rows[_VF.rows.length-1].paper) _VF.open = _VF.rows.length-1;
+  _vfOpen('vf-form', `<div class="vf-top"><button onclick="vfBack()" aria-label="Back">←</button><div style="flex:1;min-width:0"><b>${_vfE(cfg.isNew ? 'New shop' : cfg.title)}</b><span>${_vfE(cfg.sub||'')}</span></div>${cfg.tel ? `<a href="tel:${_vfE(cfg.tel)}" aria-label="Call">📞</a>` : ''}${cfg.dir ? `<a href="${_vfE(cfg.dir)}" target="_blank" rel="noopener" aria-label="Directions">🧭</a>` : ''}</div>
+    <div class="vf-body" id="vf-b"><div id="vf-shop"></div><div class="vf-h">Paper he uses in one month</div><div id="vf-hint" class="vf-g" style="margin:-6px 2px 10px"></div><div id="vf-rows"></div><button class="vf-btn" onclick="vfAdd()" style="margin-bottom:20px">+ Add another paper</button>
+      <div class="vf-card"><div class="vf-q">Go again</div><div class="vf-chips" id="vf-next" style="margin-top:0"></div><input type="date" id="vf-nextd" style="display:none;margin-top:10px" aria-label="Go again on" onchange="_VF.next=this.value;_vfWhen();_vfKeep()"/>
+        <div class="vf-q">Note</div><textarea id="vf-note" rows="3" placeholder="What he said, rate he wants, machine he has" oninput="_VF.note=this.value;_vfKeep()"></textarea>
+        <div id="vf-when" style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-top:14px"></div></div><div id="vf-past"></div></div>
+    <div class="vf-foot"><div class="vf-err" id="vf-err" role="alert"></div><button class="vf-save" id="vf-save" onclick="vfSave()">Save visit</button></div>`);
+  _vfI('vf-note').value = _VF.note; if(_VF.filled) _vfI('vf-hint').textContent = 'From '+_vfD(_VF.filled)+'. Change only what is different.'; if(cfg.isNew) _vfShop(); _vfRows(); _vfWhen(); _vfPast(); _vfI('vf-b').scrollTop = 0;
+}
+function _vfKeep() { const V = _VF; if(!V) return; try { localStorage.setItem(_vfKey(V.cfg), JSON.stringify({ t:Date.now(), rows:V.rows, date:V.date, next:V.next, note:V.note, ref:V.ref, sref:V.sref, shop:V.shop })); } catch(_) {} }
+function _vfErr(t, el) { const e = _vfI('vf-err'); e.textContent = t||''; e.style.display = t ? 'block' : 'none'; document.querySelectorAll('.vf .bad').forEach(x => x.classList.remove('bad')); if(el) { el.classList.add('bad'); el.scrollIntoView({ block:'center' }); } return false; }
+function _vfShop() {
+  const s = _VF.shop, T = ['Xerox','Printer','Stationery','Other'];
+  const box = _vfI('vf-sf'); if(!box) { _vfI('vf-shop').innerHTML = `<div class="vf-card"><div class="vf-q">Fill by photo or GST number</div>${_sfHtml('vf-sf', Object.assign({ g:'vf-gst', gst:s.gst, btn:'vf-btn', fs:16, areas:_VF.cfg.areas, typed:false, f:{ name:'vf-sn', phone:'vf-sp', address:'vf-sad', area:'vf-sa', type:'vf-type' },
+      set:(k, v) => { _VF.shop[k] = v; _vfShop(); _vfKeep(); }, after:(k, v) => { _VF.shop.gst = v; _vfKeep(); } }, _VF.cfg.smart))}</div><div id="vf-shopf"></div>`; }
+  _vfI('vf-shopf').innerHTML = `<div class="vf-card"><div class="vf-q">Shop name</div><input id="vf-sn" value="${_vfE(s.name)}" placeholder="Name on the board" oninput="_VF.shop.name=this.value;_vfKeep()"/>
+    <div class="vf-q">What type?</div><div class="vf-seg" id="vf-type" style="margin-top:0">${T.map(t => `<button class="${s.type === t ? 'on' : ''}" onclick="_VF.shop.type='${t}';_SF['vf-sf'].typed=true;_vfShop();_vfKeep()">${t}</button>`).join('')}</div>
+    <div class="vf-q">Where is it?</div><button class="vf-btn" id="vf-gps" onclick="vfGps()">${s.map ? '✓ Location taken. Take it again' : '📍 I am at the shop now'}</button><div id="vf-gpsn" class="vf-g" style="margin-top:6px"></div>
+    <div class="vf-q">Area</div><input id="vf-sa" value="${_vfE(s.area)}" placeholder="Like Narayan Peth" oninput="_VF.shop.area=this.value;_vfArea();_vfKeep()"/><div class="vf-chips" id="vf-sac"></div>
+    <div class="vf-q">Phone</div><input id="vf-sp" inputmode="tel" value="${_vfE(s.phone)}" placeholder="Mobile number" oninput="_VF.shop.phone=this.value;_vfKeep()"/>
+    <div class="vf-q">Address</div><textarea id="vf-sad" rows="2" placeholder="Shop number, road" oninput="_VF.shop.address=this.value;_vfKeep()">${_vfE(s.address)}</textarea></div>`; _vfArea();
+}
+function _vfArea() { const q = _VF.shop.area.trim().toLowerCase(), A = _VF.cfg.areas||[], m = A.filter(a => a.toLowerCase().includes(q)); _vfI('vf-sac').innerHTML = (q && !m.length ? [] : m).slice(0, 6).map(a => `<button class="vf-chip${a.toLowerCase() === q ? ' on' : ''}" data-v="${_vfE(a)}" onclick="_VF.shop.area=this.dataset.v;_vfI('vf-sa').value=this.dataset.v;_vfArea();_vfKeep()">${_vfE(a)}</button>`).join(''); }
+async function vfGps() {
+  const b = _vfI('vf-gps'), V = _VF; b.disabled = true; b.textContent = 'Finding your location...'; let t = '';
+  try { const s = await _vfSpot(); if(s.acc > 150) t = 'Not exact, within '+s.acc+' m. Stand near the door and press again.'; else { V.shop.map = 'https://www.google.com/maps/search/?api=1&query='+s.lat.toFixed(6)+','+s.lng.toFixed(6); t = 'Exact within '+s.acc+' m'; if(V === _VF) _vfKeep(); } } catch(e) { t = e.message; }
+  if(V !== _VF || !_vfI('vf-gps')) return; _vfI('vf-gps').disabled = false; _vfI('vf-gps').textContent = V.shop.map ? '✓ Location taken. Take it again' : '📍 I am at the shop now'; _vfI('vf-gpsn').textContent = t;
+}
+function _vfRows() {
+  const V = _VF; _vfI('vf-rows').innerHTML = V.rows.map((u, i) => i !== V.open ? `<div class="vf-card"><div style="display:flex;gap:10px;align-items:flex-start"><div style="flex:1;min-width:0"><b style="font-size:19px;overflow-wrap:anywhere">${_vfE((u.brand ? u.brand+', ' : '')+u.paper)}</b><div style="font-size:18px;font-weight:700;color:#166534">${_vfN(u.qty)} ${_vfU[u.unit]||_vfE(u.unit)} a month</div><div class="vf-g">${_vfE([u.from ? 'Buys from '+u.from : '', u.offer ? 'We can offer '+u.offer : ''].filter(Boolean).join('. '))}</div></div></div><div style="display:flex;gap:8px;margin-top:10px"><button class="vf-sm" style="flex:1" onclick="vfEdit(${i})">✏️ Change</button><button class="vf-sm" onclick="vfDrop(${i})">Remove</button></div></div>`
+    : `<div class="vf-card on">${VF_F.map(([k, q, ph]) => k === 'qty' ? `<div class="vf-q">How much in a month?</div><div class="vf-qty"><button onclick="vfStep(-1)" aria-label="Less">−</button><input id="vf-qty" type="number" min="0" step="any" inputmode="decimal" placeholder="0" value="${_vfE(u.qty)}" oninput="vfSet('qty',this.value)" aria-label="Quantity"/><button onclick="vfStep(1)" aria-label="More">+</button></div><div class="vf-seg" id="vf-unit"></div>`
+      : `<div class="vf-q">${q}</div><input id="vf-${k}" value="${_vfE(u[k])}" placeholder="${ph}" autocomplete="off" oninput="vfSet('${k}',this.value)"/><div class="vf-chips" id="vfc-${k}"></div>`).join('')}${V.rows.length > 1 ? `<button class="vf-sm" style="margin-top:16px" onclick="vfDrop(${i})">Remove this paper</button>` : ''}</div>`).join('');
+  if(V.open >= 0) { VF_F.forEach(([k]) => k !== 'qty' && _vfChips(k)); _vfUnit(); }
+}
+// choices to tap: the ones used most come first, and they get fewer as he types
+function _vfChips(k) { const u = _VF.rows[_VF.open], q = (u[k]||'').trim().toLowerCase(), A = _VF.cfg.sug[k]||[], ex = A.some(a => a.toLowerCase() === q); _vfI('vfc-'+k).innerHTML = (q && !ex ? A.filter(a => a.toLowerCase().includes(q)) : ex && !A.slice(0, 6).some(a => a.toLowerCase() === q) ? A.filter(a => a.toLowerCase() === q).concat(A) : A).slice(0, 6).map(a => `<button class="vf-chip${a.toLowerCase() === q ? ' on' : ''}" data-v="${_vfE(a)}" onclick="vfTap('${k}',this.dataset.v)">${_vfE(a)}</button>`).join(''); }
+function vfTap(k, v) { const u = _VF.rows[_VF.open], n = (u[k]||'').toLowerCase() === v.toLowerCase() ? '' : v; _vfI('vf-'+k).value = n; vfSet(k, n); }
+function vfSet(k, v) { const u = _VF.rows[_VF.open]; u[k] = v; if(k === 'from') { if(_VF.cfg.me && v.trim().toLowerCase() === _VF.cfg.me.toLowerCase()) u.mine = true; else delete u.mine; } if(k !== 'qty') _vfChips(k); _vfErr(''); _vfKeep(); }
+function vfStep(n) { const e = _vfI('vf-qty'), v = Math.max(0, (parseFloat(e.value)||0)+n); e.value = v || ''; vfSet('qty', e.value); }
+function _vfUnit() { const u = _VF.rows[_VF.open]; _vfI('vf-unit').innerHTML = Object.keys(_vfU).map(k => `<button class="${u.unit === k ? 'on' : ''}" onclick="_VF.rows[_VF.open].unit='${k}';_vfUnit();_vfKeep()">${k}</button>`).join(''); }
+const _vfEmpty = u => !['paper','brand','qty','from','offer'].some(k => String(u[k]||'').trim());
+function _vfOk() { const V = _VF; if(V.open < 0) return true; const u = V.rows[V.open]; if(_vfEmpty(u)) { V.rows.splice(V.open, 1); V.open = -1; return true; } if(!u.paper.trim()) return _vfErr('Choose the paper', _vfI('vf-paper')); if(!(parseFloat(u.qty) > 0)) return _vfErr('Fill how much he uses in a month', _vfI('vf-qty')); V.open = -1; return true; }
+function _vfSee() { const e = document.querySelector('#vf-rows .vf-card.on'); if(e) e.scrollIntoView({ block:'start' }); }
+function vfAdd() { if(!_vfOk()) return; if(_VF.rows.length >= 20) return _vfErr('20 papers are enough for one shop'); _VF.rows.push(_vfBlank()); _VF.open = _VF.rows.length-1; _vfRows(); _vfSee(); _vfKeep(); }
+function vfEdit(i) { const r = _VF.rows[i]; if(!_vfOk()) return; _VF.open = _VF.rows.indexOf(r); _vfRows(); _vfSee(); }
+function vfDrop(i) { const V = _VF; if(!_vfEmpty(V.rows[i]) && !confirm('Remove this paper?')) return; const o = V.rows[V.open]; V.rows.splice(i, 1); V.open = i === V.open ? -1 : V.rows.indexOf(o); if(!V.rows.length) { V.rows = [_vfBlank()]; V.open = 0; } _vfErr(''); _vfRows(); _vfKeep(); }
+function _vfWhen() {
+  const V = _VF, O = [[7,'1 week'],[15,'15 days'],[30,'1 month']]; let hit = false; const c = O.map(([n, l]) => { const on = V.next === _vfDay(n, V.date); hit = hit || on; return `<button class="vf-chip${on ? ' on' : ''}" onclick="_VF.next='${on ? '' : _vfDay(n, V.date)}';_vfI('vf-nextd').style.display='none';_vfWhen();_vfKeep()">${l}</button>`; }).join('');
+  _vfI('vf-next').innerHTML = c + `<button class="vf-chip${V.next && !hit ? ' on' : ''}" onclick="const e=_vfI('vf-nextd');e.style.display='block';e.min=_vfDay(1,_VF.date);e.focus();try{e.showPicker()}catch(_){}">${V.next && !hit ? _vfD(V.next) : 'Choose a date'}</button>`; _vfI('vf-nextd').value = V.next;
+  _vfI('vf-when').innerHTML = `<span>Visited <b>${V.date === _vfDay() ? 'today' : 'on '+_vfD(V.date)}</b></span><input type="date" id="vf-date" aria-label="Visited on" style="display:none;width:auto" max="${_vfDay()}" value="${V.date}" onchange="if(this.value){_VF.date=this.value;_vfWhen();_vfKeep()}"/><button class="vf-sm" onclick="this.style.display='none';_vfI('vf-date').style.display='block'">Change date</button>`;
+}
+function _vfPast() { const p = _VF.cfg.past||[]; _vfI('vf-past').innerHTML = p.length ? `<div class="vf-h">Earlier visits</div>${p.slice(0, 20).map(v => `<div class="vf-card"><div style="display:flex;justify-content:space-between;align-items:center;gap:8px"><b>${_vfD(v.visit_date)}</b>${_VF.cfg.del ? `<button class="vf-sm" onclick="vfDel('${_vfE(v.id)}')">Delete</button>` : ''}</div>${v.by ? `<div class="vf-g">By ${_vfE(v.by)}</div>` : ''}${v.note ? `<div>${_vfE(v.note)}</div>` : ''}${v.usage.map(u => `<div class="vf-g">${_vfE((u.brand ? u.brand+', ' : '')+u.paper)}: <b>${_vfN(u.qty)} ${_vfU[u.unit]||_vfE(u.unit)}</b>${u.from ? ', from '+_vfE(u.from) : ''}</div>`).join('')}</div>`).join('')}` : ''; }
+async function vfDel(id) { const V = _VF; if(!confirm('Delete this visit note?')) return; try { await V.cfg.del(id); V.cfg.past = V.cfg.past.filter(v => v.id !== id); if(_VF === V) _vfPast(); _vfToast('Deleted'); } catch(e) { alert('Could not delete: '+e.message); } }
+async function vfSave() {
+  const V = _VF, b = _vfI('vf-save'); _vfErr(''); if(b.disabled) return;
+  if(V.cfg.isNew) { if(!V.shop.name.trim()) return _vfErr('Type the shop name', _vfI('vf-sn')); if(!V.shop.area.trim()) return _vfErr('Fill the area', _vfI('vf-sa')); if((V.shop.gst||'').trim() && !sfGstOk(V.shop.gst.toUpperCase().trim())) return _vfErr('The GST number is not correct. Correct it or clear it.', _vfI('vf-gst')); }
+  const was = V.rows[V.open]; if(!_vfOk()) return; const c = (k, v) => { v = String(v||'').trim().replace(/\s+/g,' '); return (V.cfg.sug[k]||[]).find(a => a.toLowerCase() === v.toLowerCase()) || v; };
+  const usage = V.rows.filter(u => !_vfEmpty(u)).map(u => { const o = { paper:c('paper', u.paper), qty:parseFloat(u.qty), unit:u.unit, from:c('from', u.from), brand:c('brand', u.brand), offer:c('offer', u.offer) }; if(u.mine) o.mine = true; return o; });
+  const stay = () => { V.open = V.rows.indexOf(was); if(!V.rows.length) { V.rows = [_vfBlank()]; V.open = 0; } _vfRows(); };
+  if(V.next && V.next <= V.date) { stay(); return _vfErr('The next date must be after the visit'); }
+  if(!usage.length && !V.note.trim() && !V.next && !V.cfg.isNew) { stay(); return _vfErr('Fill the paper he uses, or write a note'); }
+  b.disabled = true; b.textContent = 'Saving...';
+  try { await V.cfg.save({ ref:V.ref, sref:V.sref, shop:Object.assign({}, V.shop, { name:V.shop.name.trim().replace(/\s+/g,' '), area:V.shop.area.trim().replace(/\s+/g,' '), phone:V.shop.phone.trim(), address:(V.shop.address||'').trim().replace(/\s+/g,' '), gst:sfGstOk((V.shop.gst||'').toUpperCase().trim()) ? V.shop.gst.toUpperCase().trim() : '' }), date:V.date, next:V.next||null, note:V.note.trim()||null, usage }); try { localStorage.removeItem(_vfKey(V.cfg)); } catch(_) {} if(_VF === V) vfBack(); _vfToast('✓ Visit saved'); }
+  catch(e) { if(_VF !== V) return; stay(); b.disabled = false; b.textContent = 'Save visit'; _vfErr(/network|fetch|internet|timed out|load failed/i.test(e.message) ? 'No internet. Nothing is lost, press Save again when the network is back.' : e.message); }
+}
+// most used first, then the ready-made ones
+function _vfTop(visits, f, more) { const n = {}, out = []; visits.forEach(v => (v.usage||[]).forEach(u => { const k = (u[f]||'').trim(); if(k) { const e = n[k.toLowerCase()] = n[k.toLowerCase()] || [k, 0]; e[1]++; } })); Object.values(n).sort((a, b) => b[1]-a[1]).forEach(e => out.push(e[0])); (more||[]).forEach(m => { if(m && !out.some(o => o.toLowerCase() === m.toLowerCase())) out.push(m); }); return out; }
+const VF_PAPERS = ['A4 75 gsm','A4 70 gsm','A3 75 gsm','Legal 75 gsm','A4 80 gsm'], VF_BRANDS = ['JK Copier','Century','TNPL','Trident','BILT Copy Power'];
+// ── SMART FILL: photo of the board or card, and GST number ──
+// c: g (id of the GST input), btn/inp (looks), auth() → login parts, dup(gst) → who has it already, areas, f {field: input id}, set(field,value), after(), onPhoto(file)
+const _SF = {}, SF_L = { name:'name', phone:'phone', address:'address', area:'area', city:'city', type:'type', gstin:'GST number' };
+function _sfHtml(id, c) { _SF[id] = Object.assign({ auto:{}, f:{} }, c); return `<div id="${id}"><label class="${c.btn}" style="display:flex;align-items:center;justify-content:center;gap:8px;cursor:pointer;text-align:center;${c.bst||''}"><span id="${id}-b">📷 Photo of the board or card</span><input type="file" accept="image/*" style="display:none" onchange="sfPhoto('${id}',this)"/></label>
+  <div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:10px;align-items:stretch"><input id="${c.g}" value="${_vfE(c.gst||'')}" placeholder="GST number" maxlength="18" autocapitalize="characters" autocomplete="off" spellcheck="false" style="text-transform:uppercase;flex:4 1 205px;width:auto;min-width:0;${c.ist||''}" oninput="_sfGstIn('${id}')"/><button type="button" class="${c.btn}" id="${id}-x" style="width:auto;flex:1 0 auto;justify-content:center;white-space:nowrap;${c.bst||''}" onclick="sfGst('${id}')">Get details</button></div>
+  <div id="${id}-n" role="status" style="font-size:${c.fs||14}px;line-height:1.5;margin-top:8px"></div><img id="${id}-p" alt="The photo you took" style="display:none;max-width:100%;max-height:280px;border-radius:10px;margin-top:8px"/></div>`; }
+function _sfReset(id) { const c = _SF[id]; if(!c || !_vfI(id)) return; c.auto = {}; _vfI(id+'-n').innerHTML = ''; _vfI(id+'-p').style.display = 'none'; _vfI(id+'-p').removeAttribute('src'); Object.values(c.f).concat(c.g).forEach(i => { if(_vfI(i)) _vfI(i).style.boxShadow = ''; }); }
+function sfGstOk(g) { if(!/^\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/.test(g)) return false; const A = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ'; let s = 0; for(let i = 0; i < 14; i++) { const p = A.indexOf(g[i])*(i % 2 ? 2 : 1); s += Math.floor(p/36)+(p % 36); } return A[(36-s % 36) % 36] === g[14]; }
+const _sfG = id => (_vfI(_SF[id].g).value||'').toUpperCase().replace(/[^0-9A-Z]/g,'');
+function _sfGstIn(id) { const c = _SF[id], g = _sfG(id), n = _vfI(id+'-n'); if(g.length === 15) _sfSay(id, sfGstOk(g) ? '' : 'This GST number is not correct. Check it letter by letter.', 1); else if(n.dataset.bad) _sfSay(id, ''); if(c.after) c.after('gstin', g); }
+function _sfSay(id, t, bad) { const n = _vfI(id+'-n'); if(!n) return; n.dataset.bad = bad ? '1' : ''; n.innerHTML = t ? `<b style="color:${bad ? '#dc2626' : 'inherit'}">${_vfE(t)}</b>` : ''; }
+async function _sfSend(id, body) {
+  const c = _SF[id], go = async () => { const a = c.auth(), ctl = new AbortController(), t = setTimeout(() => ctl.abort(), 60000); try { return await fetch(SB_URL+'/functions/v1/smart-fill', { method:'POST', signal:ctl.signal, headers:{ apikey:SB_KEY, Authorization:'Bearer '+(a.token||SB_KEY), 'Content-Type':'application/json' }, body:JSON.stringify(Object.assign({ u:a.u, p:a.p }, body)) }); } finally { clearTimeout(t); } };
+  let r; try { r = await go(); if(r.status === 401 && c.again && await c.again()) r = await go(); } catch(e) { throw new Error(e.name === 'AbortError' ? 'It is taking too long. Try again, or fill it by hand.' : navigator.onLine === false ? 'No internet. Fill it by hand, or try again when the network is back.' : 'Could not reach the service. Check the internet. If this is the first time, the setup in Supabase is still left.'); }
+  if(r.status === 404) throw new Error('This is not switched on yet. The setup in Supabase is still left.');
+  const d = await r.json().catch(() => null); if(!d || d.error || !r.ok) throw new Error(d && d.error || (r.status === 401 ? 'Please log in again.' : 'It did not work. Fill it by hand, or try again.')); return d;
+}
+// only empty boxes are filled, or the ones filled by this helper before. What he typed himself stays.
+function _sfApply(id, d, over) {
+  const c = _SF[id], done = [], kept = []; Object.keys(SF_L).forEach(k => { const v = String(d[k]||'').trim(); if(!v || (k !== 'gstin' && !c.f[k])) return; const el = _vfI(k === 'gstin' ? c.g : c.f[k]), cur = k === 'type' ? (c.auto.type || !c.typed ? '' : el.value === undefined ? 'chosen' : el.value) : (el ? el.value : '').trim();
+    if(cur && cur.toLowerCase() === v.toLowerCase()) return; if(cur && c.auto[k] !== cur && !(over||[]).includes(k)) { kept.push(k); return; }
+    if(k === 'gstin') { el.value = v; if(c.after) c.after(k, v); } else if(c.set) { if(c.set(k, v) === false) return; } else el.value = v; c.auto[k] = v; done.push(k); });
+  done.forEach(k => { const e = _vfI(k === 'gstin' ? c.g : c.f[k]); if(e) { e.style.boxShadow = '0 0 0 3px #facc15'; e.addEventListener('input', () => { e.style.boxShadow = ''; }, { once:true }); } });
+  return { done, kept };
+}
+function _sfArea(t, A) { const s = ' '+String(t||'').toLowerCase().replace(/[^a-z]+/g,' ')+' '; return (A||[]).find(a => a && s.includes(' '+a.toLowerCase()+' ')) || ''; }
+const _sfList = k => k.map(x => SF_L[x]).join(', ');
+function sfUse(id, k, v) { const c = _SF[id]; c.auto[k] = (_vfI(c.f[k])||{}).value||''; _sfApply(id, { [k]:v }, [k]); }
+const _sfBtn = (id, k, v, l) => `<button type="button" data-v="${_vfE(v)}" onclick="sfUse('${id}','${k}',this.dataset.v)" style="min-height:40px;margin:6px 6px 0 0;padding:6px 12px;border-radius:20px;border:1.5px solid currentColor;background:transparent;color:inherit;font-size:15px;font-weight:700;cursor:pointer">${_vfE(l||v)}</button>`;
+async function sfGst(id) {
+  const c = _SF[id], g = _sfG(id), b = _vfI(id+'-x'); if(!g) { _sfSay(id, 'Type the GST number first', 1); _vfI(c.g).focus(); return; } if(!sfGstOk(g)) return _sfSay(id, g.length === 15 ? 'This GST number is not correct. Check it letter by letter.' : `A GST number has 15 letters and digits. This has ${g.length}.`, 1);
+  const had = c.dup && c.dup(g); if(had) return _sfSay(id, had+' already has this GST number in your list.', 1);
+  b.disabled = true; b.textContent = 'Getting...'; _sfSay(id, '');
+  try { const d = await _sfSend(id, { kind:'gst', gstin:g }); if(!_vfI(id)) return; d.area = _sfArea(d.address, c.areas); if(d.pincode && d.address && !d.address.includes(d.pincode)) d.address += ', '+d.pincode; if(!d.city && /\bpune\b/i.test(d.address)) d.city = 'Pune';
+    const r = _sfApply(id, d, ['address']), on = /^active$/i.test(d.status), nm = r.kept.includes('name');
+    _vfI(id+'-n').innerHTML = `${on ? '' : `<b style="color:#dc2626">This GST number is ${_vfE(d.status||'not active')}.</b><br>`}<b>✓ ${_vfE(d.name)}</b>${d.legal && d.legal !== d.name ? `<br>Owner or company: ${_vfE(d.legal)}` : ''}${r.done.length ? `<br>Filled: ${_sfList(r.done)}. The phone number does not come from GST.` : ''}${nm ? '<br>'+_sfBtn(id, 'name', d.name, 'Use this name') : ''}`; }
+  catch(e) { _sfSay(id, e.message, 1); } if(_vfI(id+'-x')) { b.disabled = false; b.textContent = 'Get details'; }
+}
+function _sfShrink(file) { return new Promise((ok, bad) => { const u = URL.createObjectURL(file), im = new Image(); im.onerror = () => { URL.revokeObjectURL(u); bad(new Error('This photo could not be opened. Take it again.')); }; im.onload = () => { const k = Math.min(1, 1568/Math.max(im.naturalWidth, im.naturalHeight)), c = document.createElement('canvas'); c.width = Math.max(1, Math.round(im.naturalWidth*k)); c.height = Math.max(1, Math.round(im.naturalHeight*k)); const x = c.getContext('2d'); x.fillStyle = '#fff'; x.fillRect(0, 0, c.width, c.height); x.drawImage(im, 0, 0, c.width, c.height); URL.revokeObjectURL(u); let o = c.toDataURL('image/jpeg', .85); if(o.length > 2.6e6) o = c.toDataURL('image/jpeg', .6); ok(o); }; im.src = u; }); }
+async function sfPhoto(id, inp) {
+  const f = inp.files && inp.files[0], c = _SF[id], b = _vfI(id+'-b'); inp.value = ''; if(!f || c.busy) return; c.busy = true; b.textContent = 'Reading the photo...'; _sfSay(id, '');
+  try { const img = await _sfShrink(f), p = _vfI(id+'-p'); p.src = img; p.style.display = 'block'; if(c.onPhoto) c.onPhoto(f); const d = await _sfSend(id, { kind:'photo', image:img.slice(img.indexOf(',')+1) }); if(!_vfI(id)) return;
+    d.phone = d.phones[0]||''; d.area = _sfArea(d.area+' '+d.address, c.areas) || d.area; const r = _sfApply(id, d), more = d.phones.filter(x => x !== (_vfI(c.f.phone)||{}).value), hard = d.unsure.map(x => ({ phones:'phone', local:'name' })[x] || SF_L[x]).filter((x, i, a) => x && a.indexOf(x) === i);
+    _vfI(id+'-n').innerHTML = `<b>${r.done.length ? '✓ Filled: '+_sfList(r.done) : 'Nothing new to fill'}.</b> Please check it with the photo, mainly the phone number.${d.local ? `<br>On the board: ${_vfE(d.local)}` : ''}${hard.length ? `<br><b style="color:#dc2626">Hard to read: ${hard.join(', ')}</b>` : ''}${r.kept.length ? `<br>You had filled ${_sfList(r.kept)} already, so it was not changed.` : ''}${more.length ? `<br>Other numbers: ${more.map(x => _sfBtn(id, 'phone', x)).join('')}` : ''}${r.done.includes('gstin') ? '<br>A GST number is on the board. Press Get details for the full address.' : ''}`; }
+  catch(e) { _sfSay(id, e.message, 1); } c.busy = false; if(_vfI(id+'-b')) b.textContent = _vfI(id+'-p').style.display === 'none' ? '📷 Photo of the board or card' : '📷 Take the photo again';
+}
+// ══ END VISIT PAGE ══
+
+// client portal: his own clients, shops he added, and his own notes only
+let _VS=[];
+function _vsPos(t){ const m=String(t||'').replace(/%2C/gi,',').match(/(?:query=|[?&]q=|@|destination=)(-?\d{1,2}\.\d+),\s*(-?\d{1,3}\.\d+)/); return m?[+m[1],+m[2]]:null; }
+async function _vsLoad(){
+  _VS=await sbRpc('portal_visit_list',{p_username:CLIENT.u,p_password:CLIENT.p})||[]; if(!_VL||!_vfI('vf-list')) return;
+  _VL.shops=_VS.map(s=>({key:s.key,name:s.name||'',area:s.area||'',type:s.type||'',phone:s.phone||'',pos:_vsPos(s.map),last:s.visits[0]?s.visits[0].visit_date:'',next:s.visits[0]?s.visits[0].next_visit||'':''})); vlDraw();
+}
+function _vsErr(e){ const m=String(e.message||''), j=m.match(/"message":"((?:[^"\\]|\\.)*)"/); return j?j[1]:/failed \(404\)/.test(m)?'K N Papers has to switch this on first. Please tell them.':/failed to fetch|load failed|network/i.test(m)?'No internet':m; }
+async function showVisits(){ vlOpen({shops:null,pick:vsForm,newShop:()=>vsForm('')}); try{ await _vsLoad(); }catch(e){ vfBack(); toast(_vsErr(e)); } }
+function vsForm(key){
+  const s=_VS.find(x=>x.key===key)||null, all=_VS.flatMap(x=>x.visits), ph=s?_telUrl(s.phone).slice(4):'', mine=(MYPRODUCTS||[]).map(p=>p.name||p.product_name||'').filter(Boolean), me=(CLIENT.name||'').trim();
+  vfOpen({key,isNew:!s,title:s?s.name:'',sub:s?[s.area,s.type].filter(Boolean).join(', '):'Fill this at the shop',tel:ph,dir:s&&_mapUrl(s.map)?_mapUrl(s.map):'',last:s?s.visits.find(v=>v.usage.length)||null:null,past:s?s.visits:[],areas:[...new Set(_VS.map(x=>x.area).filter(Boolean).concat(RC_AREAS))],store:CLIENT.id,me,smart:{auth:()=>({u:CLIENT.u,p:CLIENT.p})},
+    sug:{paper:_vfTop(all,'paper',VF_PAPERS),brand:_vfTop(all,'brand',VF_BRANDS),from:_vfTop(all,'from',[me]),offer:_vfTop(all,'offer',mine)},
+    del:async id=>{ try{ await sbRpc('portal_visit_del',{p_username:CLIENT.u,p_password:CLIENT.p,p_id:id}); }catch(e){ throw new Error(_vsErr(e)); } _vsLoad().catch(()=>{}); },
+    save:async d=>{ if(!s && !d.usage.length && !d.note && !d.next) d.note='Shop added'; try{ await sbRpc('portal_visit_save',{p_username:CLIENT.u,p_password:CLIENT.p,p_ref:d.ref,p_key:s?s.key:null,p_shop:s?null:d.shop,p_date:d.date,p_next:d.next,p_note:d.note,p_usage:d.usage}); }catch(e){ throw new Error(_vsErr(e)); } _vsLoad().catch(()=>{}); } });
+}
+
 async function boot(){
   let code='';
   try{ code=new URLSearchParams(location.search).get('driver')||''; }catch(_){}
